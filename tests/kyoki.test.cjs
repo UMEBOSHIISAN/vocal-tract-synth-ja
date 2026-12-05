@@ -16,3 +16,11 @@ test('moras never overlap and each level is faster than the one before',()=>{
 test('the punchline is the flubbed last word',()=>{
  assert.equal(moras.at(-1).m,'gyo');assert.equal(c.sceneAt(c.END-1).title,'噛みました');
 });
+test('own words become moras with their kana, and still end on the flub',()=>{
+ assert.deepEqual(JSON.parse(JSON.stringify(c.kanaMoras('キョうっとー abc'))),[{m:'go',k:'きょ'},{m:'u',k:'う'},{m:'to',k:'と'},{m:'o',k:'ー'}]);
+ const own=c.buildScore('うめぼしすっぱい'),m=own.filter(x=>x.type==='mora');
+ for(const x of m){assert.ok(c.VF[c.parts(x.m).v],x.m);assert.ok(x.k||c.KANA[x.m]);}
+ for(let i=1;i<m.length;i++)assert.ok(m[i].t>=m[i-1].t+m[i-1].d-1e-6);
+ assert.equal(m[0].k,'う');assert.equal(m.at(-2).k,'い');assert.equal(m.at(-1).m,'gyo');
+ assert.equal(JSON.stringify(c.buildScore('a')),JSON.stringify(c.buildScore()));
+});

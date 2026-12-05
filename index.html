@@ -5494,7 +5494,9 @@
       #kyokiOpen { font: 700 12px var(--sans); letter-spacing: 0.1em; color: #fff; background: linear-gradient(90deg, #d6202a, #ff8a00); border: 0; border-radius: 3px; padding: 4px 11px; cursor: pointer; }
       #kyoki { position: fixed; inset: 0; z-index: 100; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 10px; }
       #kyoki[hidden] { display: none; }
-      #kyokiCv { width: min(96vw, calc(100vh - 110px)); aspect-ratio: 1; background: #120406; }
+      #kyokiText { font: 14px var(--sans); color: #fff; background: #111116; border: 1px solid #666; border-radius: 5px; padding: 7px 10px; width: min(70vw, 340px); }
+      #kyokiMake { font: 700 12px var(--sans); color: #7ff5ff; border: 1px solid #3a8f9a; border-radius: 3px; padding: 3px 10px; text-decoration: none; }
+      #kyokiCv { width: min(96vw, calc(100vh - 150px)); aspect-ratio: 1; background: #120406; }
       .kyoki-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; color: #bbb; font: 12px var(--sans); }
       .kyoki-row button, .kyoki-row a { font: 700 13px var(--sans); color: #fff; background: #1c1c22; border: 1px solid #666; border-radius: 5px; padding: 8px 14px; cursor: pointer; text-decoration: none; }
     </style>
@@ -5506,6 +5508,10 @@
         <button type="button" id="kyokiWav">音だけ WAV</button>
         <a id="kyokiDl" hidden>動画を保存</a>
         <button type="button" id="kyokiClose">閉じる (Esc)</button>
+      </div>
+      <div class="kyoki-row">
+        <label for="kyokiText">好きな言葉で（かな2〜40音）</label>
+        <input id="kyokiText" type="text" maxlength="80" placeholder="例：うめぼしすっぱい" autocomplete="off" />
       </div>
       <div class="kyoki-row" id="kyokiMsg">大きな音と激しい動きが出ます。声も鳴り物もブラウザで合成する演出です。</div>
     </div>
@@ -5531,24 +5537,43 @@
         { at: 17.5, key: "end", title: "噛みました", sub: "声も骨組みもブラウザで合成" }
       ];
       function sceneAt(t) { var s = SCENES[0]; SCENES.forEach(function (x) { if (t >= x.at * BAR) s = x; }); return s; }
-      function buildScore() {
-        var ev = [];
+      /* 好きな言葉：かな→モーラ。子音は上演で使う構え（n m g t と摩擦 s）へ大まかに寄せる演出用の対応 */
+      var ROWS = { "": ["あいうえお", "や ゆ よ", "わ   を"], g: ["かきくけこ", "がぎぐげご"], t: ["たちつてと", "だぢづでど", "ぱぴぷぺぽ"], s: ["さしすせそ", "ざじずぜぞ", "はひふへほ"], n: ["なにぬねの", "らりるれろ"], m: ["まみむめも", "ばびぶべぼ"] };
+      var MAX_KANA = 40;
+      function kanaMoras(text) {
+        var out = [];
+        Array.from(String(text)).forEach(function (ch) {
+          var code = ch.charCodeAt(0), h = code >= 0x30a1 && code <= 0x30f6 ? String.fromCharCode(code - 0x60) : ch, prev = out[out.length - 1];
+          var small = "ゃゅょぁぃぅぇぉ".indexOf(h);
+          if (small >= 0) { if (prev) { prev.m = prev.m.slice(0, -1) + "auoaiueo".charAt(small); prev.k += h; } return; }
+          if (h === "ー") { if (prev) out.push({ m: prev.m.slice(-1), k: "ー" }); return; }
+          if (h === "ん") { out.push({ m: "nu", k: "ん" }); return; }
+          Object.keys(ROWS).some(function (c) { return ROWS[c].some(function (row) { var i = row.indexOf(h); if (i < 0 || h === " ") return false; out.push({ m: c + "aiueo".charAt(i), k: h }); return true; }); });
+        });
+        return out.slice(0, MAX_KANA);
+      }
+      function buildScore(text) {
+        var ev = [], own = text ? kanaMoras(text) : [];
+        if (own.length < 2) own = null;
+        var line = own ? own.map(function (x) { return x.m; }) : TWISTER;
+        function label(i) { return own ? own[i % own.length].k : undefined; }
         function say(start, step, count, opt) {
           for (var i = 0; i < count; i++) {
-            var k = i % TWISTER.length;
-            ev.push({ type: "mora", t: start + i * step, d: step * 0.96, m: TWISTER[k], midi: opt.midi + (opt.tune ? TUNE[k] : (k % 4 === 2 ? 3 : 0)), n: opt.n, vol: opt.vol, kobushi: !!opt.kobushi });
+            var k = i % line.length;
+            ev.push({ type: "mora", t: start + i * step, d: step * 0.96, m: line[k], k: label(k), midi: opt.midi + (opt.tune ? TUNE[k % TUNE.length] : (k % 4 === 2 ? 3 : 0)), n: opt.n, vol: opt.vol, kobushi: !!opt.kobushi });
           }
         }
         function hit(t, type, vol, f) { ev.push({ type: type, t: t, vol: vol === undefined ? 1 : vol, f: f }); }
         hit(0, "ki", 1); hit(0.22, "ki", 1);
-        ["na", "ma", "mu", "gi"].forEach(function (m, i) { ev.push({ type: "mora", t: 0.45 + i * 0.22, d: 0.21, m: m, midi: 57 + (i === 2 ? 5 : 0), n: 6, vol: 1.2, kobushi: i === 3 }); });
+        line.slice(0, 4).forEach(function (m, i) { ev.push({ type: "mora", t: 0.45 + i * 0.22, d: 0.21, m: m, k: label(i), midi: 57 + (i === 2 ? 5 : 0), n: 6, vol: 1.2, kobushi: i === 3 }); });
         say(1 * BAR, BEAT / 2, 23, { midi: 48, n: 1, vol: 1 });
         say(4 * BAR, BEAT / 4, 48, { midi: 50, n: 3, vol: 0.9, tune: true });
         say(7 * BAR, BEAT / 8, 96, { midi: 52, n: 6, vol: 0.85, tune: true });
         say(11 * BAR, BEAT / 4, 64, { midi: 57, n: 6, vol: 0.95, tune: true, kobushi: true });
-        for (var r = 0, t = 15 * BAR; r < 23; r++) { var st = 0.095 - r * 0.0024; ev.push({ type: "mora", t: t, d: st, m: TWISTER[r % 13], midi: 55 + r, n: 3, vol: 0.8 }); t += st; }
-        [["na", 0, 0.42, 55], ["ma", 0.45, 0.42, 55], ["ta", 0.9, 0.42, 58], ["ma", 1.35, 0.42, 55], ["gyo", 1.85, 0.75, 62]].forEach(function (x) {
-          ev.push({ type: "mora", t: 16 * BAR + x[1], d: x[2], m: x[0], midi: x[3], n: 1, vol: 1.3, kobushi: x[0] === "gyo" });
+        for (var r = 0, t = 15 * BAR; r < 23; r++) { var st = 0.095 - r * 0.0024; ev.push({ type: "mora", t: t, d: st, m: line[r % line.length], k: label(r % line.length), midi: 55 + r, n: 3, vol: 0.8 }); t += st; }
+        [["na", 0, 0.42, 55], ["ma", 0.45, 0.42, 55], ["ta", 0.9, 0.42, 58], ["ma", 1.35, 0.42, 55], ["gyo", 1.85, 0.75, 62]].forEach(function (x, i) {
+          var n = line.length + i - 4, swap = own && i < 4; /* 好きな言葉は末尾4音のあとで噛む */
+          ev.push({ type: "mora", t: 16 * BAR + x[1], d: x[2], m: swap ? line[(n + line.length * 4) % line.length] : x[0], k: swap ? label((n + line.length * 4) % line.length) : undefined, midi: x[3], n: 1, vol: 1.3, kobushi: x[0] === "gyo" });
         });
         for (var b = 1 * BAR; b < 4 * BAR - 0.01; b += BEAT) hit(b, "moku", 0.8);
         for (var c = 4 * BAR; c < 10 * BAR - 0.01; c += BEAT) { hit(c, "kick", 0.9); hit(c + BEAT / 2, "moku", 0.7); if (c >= 7 * BAR) { hit(c + BEAT / 4, "hat", 0.5); hit(c + BEAT * 0.75, "hat", 0.5); } }
@@ -5560,7 +5585,7 @@
       }
       function parts(m) { return { c: m.slice(0, -1), v: m.slice(-1) }; }
       /* KYOKI-CORE-END */
-      var SCORE = buildScore();
+      var SCORE = buildScore(), phrase = "";
       var $ = function (id) { return document.getElementById(id); };
       function hz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
 
@@ -5583,6 +5608,7 @@
           var closed = p.c === "g" || p.c === "t" || p.c === "gy", nasal = p.c === "n" || p.c === "m";
           var on = closed ? Math.min(0.04, d * 0.28) : 0, cd = Math.min(0.05, d * 0.35);
           var start = nasal ? [250, p.c === "m" ? 900 : 1500, 2200] : p.c === "gy" ? VF.i : p.c === "g" ? [250, 1900, 2400] : p.c === "t" ? [300, 1800, 2900] : vf;
+          if (p.c === "s") noise(t, Math.min(0.07, d * 0.5), "highpass", 4200, 0.7, 0.22 * e.vol);
           if (p.c === "t") noise(t + on - 0.012, 0.025, "highpass", 3500, 0.7, 0.35 * e.vol);
           if (p.c === "g" || p.c === "gy") noise(t + on - 0.012, 0.02, "bandpass", 1900, 2, 0.4 * e.vol);
           for (var v = 0; v < n; v++) {
@@ -5642,7 +5668,7 @@
         var p = parts(e.m), v = T.pose("", p.v), from = prev ? T.pose("", parts(prev.m).v) : T.pose("", "n"), u = t - e.t;
         if (u >= e.d) return mix(v, T.pose("", "n"), Math.min(1, (u - e.d) * 6));
         if (!p.c) return mix(from, v, Math.min(1, u / 0.03));
-        var c = T.pose(p.c === "gy" ? "g" : p.c, p.v), cd = Math.min(0.07, e.d * 0.5);
+        var c = T.pose(p.c === "gy" ? "g" : p.c === "s" ? "t" : p.c, p.v), cd = Math.min(0.07, e.d * 0.5);
         return u < cd * 0.5 ? mix(from, c, u / (cd * 0.5)) : mix(c, v, Math.min(1, (u - cd * 0.5) / cd));
       }
       function sheet(w, h) { var x = document.createElement("canvas"); x.width = w; x.height = h; return x; }
@@ -5678,7 +5704,7 @@
       /* 画面の字は DotGothic16（Google Fonts）。取れないときは端末の字で描く */
       function fontReady() {
         if (!document.fonts) return Promise.resolve();
-        var all = SCENES.map(function (s) { return s.title + s.sub; }).join("") + Object.keys(KANA).map(function (k) { return KANA[k]; }).join("") + "音原案へのオマージュ：0123456789";
+        var all = SCENES.map(function (s) { return s.title + s.sub; }).join("") + Object.keys(KANA).map(function (k) { return KANA[k]; }).join("") + phrase + "音原案へのオマージュ：0123456789";
         var load = document.fonts.load("400 100px 'DotGothic16'", all).catch(function () {});
         return Promise.race([load, new Promise(function (r) { setTimeout(r, 4000); })]);
       }
@@ -5740,9 +5766,9 @@
           var big = sc.key === "kamu" ? 300 : 190, pos = rnd(cur.count);
           var kx = sc.key === "kamu" || sc.key === "lv1" ? 880 : 150 + (cur.count % 2) * 780, ky = sc.key === "lv1" || sc.key === "kamu" ? 360 : 300 + pos * 520;
           if (e.m === "gyo") kx = 750;
-          text(KANA[e.m], kx, ky, big, e.m === "gyo" ? "#ff3030" : "#ffe94a", (pos - 0.5) * 0.5);
+          text(e.k || KANA[e.m], kx, ky, big, e.m === "gyo" ? "#ff3030" : "#ffe94a", (pos - 0.5) * 0.5);
         }
-        if (sc.key === "hook" && e) text("なまむぎ".slice(0, cur.count), 540, 900, 210, "#ffe94a", -0.06);
+        if (sc.key === "hook" && e) text(MORAS.slice(0, Math.min(4, cur.count)).map(function (x) { return x.k || KANA[x.m]; }).join(""), 540, 900, 210, "#ffe94a", -0.06);
         if (sc.title) text(sc.title, 540, sc.key === "end" ? 215 : 120, sc.key === "end" ? 170 : 90 + Math.max(0, 1 - since * 5) * 45, "#fff", 0);
         if (sc.sub) text(sc.sub, 540, sc.key === "end" ? 960 : 1010, sc.key === "end" ? 54 : 76, sc.key === "end" ? "#cfd8e0" : "#7ff5ff", 0);
         if (sc.key === "lv2" || sc.key === "lv3" || sc.key === "drop" || sc.key === "rise") text(cur.count + " 音", 900, 1015, 52, "#fff", 0);
@@ -5752,6 +5778,12 @@
       }
 
       /* ---------- 上演・録画・書き出し ---------- */
+      function setPhrase(v) {
+        v = String(v || "").slice(0, 80); if (v === phrase) return;
+        stop(); phrase = v; made = null; $("kyokiDl").hidden = true;
+        SCORE = buildScore(phrase); MORAS = SCORE.filter(function (e) { return e.type === "mora"; });
+        draw(0.9); fontReady().then(function () { if (!ac) draw(0.9); });
+      }
       var ac = null, raf = 0, recorder = null, url = null, made = null, turn = 0;
       function msg(s) { $("kyokiMsg").textContent = s; }
       function stop() {
@@ -5822,11 +5854,16 @@
       var openBtn = document.createElement("button"); openBtn.type = "button"; openBtn.id = "kyokiOpen"; openBtn.textContent = "狂気モード"; document.querySelector(".faceplate").appendChild(openBtn);
       var opener = function () { var s = $("stopBtn"); if (s) s.click(); $("kyoki").hidden = false; document.body.style.overflow = "hidden"; draw(0.9); fontReady().then(function () { if (!ac && !$("kyoki").hidden) draw(0.9); }); $("kyokiPlay").focus(); };
       function close() { stop(); $("kyoki").hidden = true; document.body.style.overflow = ""; openBtn.focus(); }
+      var make = document.createElement("a"); make.id = "kyokiMake"; make.href = "makaizo.html"; make.textContent = "声の魔改造工房 →"; document.querySelector(".faceplate").appendChild(make);
+      $("kyokiText").onchange = function () { setPhrase(this.value); msg(this.value && kanaMoras(this.value).length < 2 ? "かなを2音以上入れてください（今は元の早口言葉です）。" : "言葉を入れ替えました。上演してください。"); };
       openBtn.onclick = opener; $("kyokiClose").onclick = close;
-      $("kyokiPlay").onclick = function () { play(false); }; $("kyokiRec").onclick = function () { play(true); };
+      $("kyokiPlay").onclick = function () { setPhrase($("kyokiText").value); play(false); }; $("kyokiRec").onclick = function () { setPhrase($("kyokiText").value); play(true); };
       window.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("kyoki").hidden) close(); });
       document.addEventListener("visibilitychange", function () { if (document.hidden && ac) { stop(); msg("タブが隠れたので止めました。"); } });
-      window.__kyoki = { ready: fontReady, font: function (w, f) { KFONT = { w: w, f: f }; }, draw: draw, render: render, wav: wavBlob, play: play, stop: stop, END: END };
+      /* index.html#kyoki で直接開く。#kyoki=ことば で言葉も渡せる */
+      var link = /^#kyoki(?:=(.*))?$/.exec(location.hash);
+      if (link) { opener(); if (link[1]) { try { $("kyokiText").value = decodeURIComponent(link[1]); } catch (e) {} setPhrase($("kyokiText").value); } }
+      window.__kyoki = { phrase: setPhrase, ready: fontReady, font: function (w, f) { KFONT = { w: w, f: f }; }, draw: draw, render: render, wav: wavBlob, play: play, stop: stop, END: END };
     })();
     </script>
     <!-- KYOKI-END -->
