@@ -320,3 +320,7 @@ SOUND LAB追加分の独立した資料確認は **[出典ページ](docs/source
 ## クレジット
 
 本プロジェクトは Jameson Hodge さんの「Chimera Vocal Synth」に着想を得た独自実装です。デモ曲2曲（Twinkle, twinkle／Made of air）の曲データは、原作の DEMO_SONGS から転記しています。[Chimera Vocal Synth（MIT License）](https://github.com/jamesondh/chimera-vocal-synth)
+
+## ライセンス
+
+ソースコードは [MIT License](LICENSE) です。`audio/` の録音と `media/` の動画は対象外で、権利は各制作者に残ります。第三者の素材と本家のライセンス全文は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にあります。
