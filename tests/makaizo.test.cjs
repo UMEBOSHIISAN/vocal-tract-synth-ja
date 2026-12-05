@@ -26,3 +26,11 @@ test('the leader is untouched and clones spread to both sides within range',()=>
  for(let i=1;i<12;i++){const p=c.cloneProfile(i,1.5);assert.ok(p.vtl>0.7&&p.vtl<1.3&&Math.abs(p.pan)<=1&&p.vib>0);}
  assert.ok(c.cloneProfile(1,1).pan<0&&c.cloneProfile(2,1).pan>0);
 });
+test('midi output sends only changes and always releases the old note',()=>{
+ const off={n0:null,n1:null,c71:null,c74:null},a=c.midiState(true,440,false,8,[500,1500]),m=c.midiDiff(off,a);
+ assert.deepEqual(plain(m.filter(x=>x[0]===0x90)),[[0x90,69,96]]);
+ assert.equal(c.midiDiff(a,a).length,0);
+ const b=c.midiState(true,110,true,8,[500,1500]);
+ assert.deepEqual(plain(c.midiDiff(a,b)),[[0x80,69,0],[0x90,45,96],[0x91,81,72]]);
+ assert.deepEqual(plain(c.midiDiff(b,c.midiState(false,110,true,8,[500,1500]))),[[0x80,45,0],[0x81,81,0]]);
+});

@@ -128,6 +128,18 @@ function cloneProfile(i,spread){
   var side=i%2?-1:1, step=Math.ceil(i/2);
   return {vtl:1+side*0.025*step*spread, cents:-side*(4+2.5*step)*spread, pan:clamp(side*step/6*spread,-1,1), vib:1+side*0.045*step};
 }
+/* 今の声 → 鳴っているべき MIDI の状態と、前の状態からの差分。ch1=声の高さ、ch2=ホーミーの倍音、CC71=F1、CC74=F2 */
+function midiState(on,f0,homii,harm,f){
+  function note(hz){ return clamp(Math.round(69+12*Math.log2(hz/440)),0,127); }
+  function cc(v,lo,hi){ return clamp(Math.round((v-lo)/(hi-lo)*127),0,127); }
+  return {n0:on?note(f0):null, n1:on&&homii?note(f0*harm):null, c71:cc(f[0],200,1000), c74:cc(f[1],600,2800)};
+}
+function midiDiff(a,b){
+  var out=[];
+  ["c71","c74"].forEach(function(k){ if(a[k]!==b[k]) out.push([0xb0,+k.slice(1),b[k]]); });
+  ["n0","n1"].forEach(function(k,ch){ if(a[k]===b[k]) return; if(a[k]!==null) out.push([0x80|ch,a[k],0]); if(b[k]!==null) out.push([0x90|ch,b[k],ch?72:96]); });
+  return out;
+}
 /* CORE-END */
 
 var BODIES=[["小鬼",8,330],["子ども",10.8,272],["成人女性",13.8,206],["成人男性",15.8,118],["読経僧",15.8,98],["巨人",23,65],["くじら大仏",40,41]];
@@ -185,6 +197,7 @@ function build(){
 function currentF(){ return scaleToBody(padToFormants(S.x,S.y),P.vtl); }
 function apply(){
   var f=currentF(), n=S.homii? S.harm : nearestHarmonic(f[1],P.f0);
+  midiSend(f);
   $("readout").textContent="F0 "+P.f0.toFixed(0)+"Hz ／ F1 "+f[0].toFixed(0)+" ／ F2 "+(S.homii?(n*P.f0).toFixed(0)+"（第"+n+"倍音）":f[1].toFixed(0))+" ／ F3 "+f[2].toFixed(0)+" ／ 声道 "+P.vtl.toFixed(1)+"cm";
   if(!A) return;
   var t=A.ctx.currentTime, set=function(p,v,tc){p.setTargetAtTime(v,t,tc||0.015);};
@@ -205,6 +218,9 @@ function apply(){
   set(A.wet.gain,P.cave*0.5); set(A.es.gain,P.echo>0?0.8:0); set(A.fb.gain,P.echo); set(A.roughAmt.gain,P.rough*900);
   set(A.master.gain,P.vol);
 }
+var MO={access:null,port:null,state:{n0:null,n1:null,c71:null,c74:null}};
+function midiSend(f){ if(!MO.port) return; var next=midiState(S.on,P.f0,S.homii,S.harm,f); midiDiff(MO.state,next).forEach(function(m){MO.port.send(m);}); MO.state=next; }
+function midiQuiet(){ if(!MO.port) return; var s=MO.state; if(s.n0!==null) MO.port.send([0x80,s.n0,0]); if(s.n1!==null) MO.port.send([0x81,s.n1,0]); MO.state={n0:null,n1:null,c71:null,c74:null}; }
 function wake(){ if(!A) build(); if(A.ctx.state!=="running") A.ctx.resume(); $("power").setAttribute("aria-pressed","true"); $("power").textContent="⏻ 起きている"; }
 function sound(on){ if(on) wake(); S.on=on||S.hold; apply(); drawPad(); }
 
@@ -264,12 +280,27 @@ window.addEventListener("blur",function(){ held={}; dragging=false; if(A) sound(
 if(navigator.requestMIDIAccess) $("power").addEventListener("click",function once(){
   $("power").removeEventListener("click",once); var notes=[];
   navigator.requestMIDIAccess().then(function(m){ m.inputs.forEach(function(inp){ inp.onmidimessage=function(ev){
+    if(MO.port&&MO.port.name===inp.name) return; /* 出力先と同じ口の入力は無視（音の回り込みを防ぐ） */
     var c=ev.data[0]&0xf0,n=ev.data[1],vel=ev.data[2];
     if(c===0x90&&vel){notes.push(n);setP("f0",Math.round(midiHz(n)));sound(true);}
     else if(c===0x80||c===0x90){notes=notes.filter(function(x){return x!==n;}); if(notes.length){setP("f0",Math.round(midiHz(notes[notes.length-1])));apply();} else sound(false);}
     else if(c===0xb0&&n===1){S.x=1-vel/127;apply();drawPad();}
   };});}).catch(function(){});
 });
+
+/* ---------- MIDI 出力 ---------- */
+(function(){
+  var row=$("hold").parentNode, b=document.createElement("button"), sel=document.createElement("select");
+  b.type="button"; b.id="midiOut"; b.textContent="MIDI 出力をつなぐ"; sel.id="midiOutSel"; sel.hidden=true; sel.setAttribute("aria-label","MIDI の出力先"); row.appendChild(b); row.appendChild(sel);
+  function pick(){ midiQuiet(); MO.port=sel.value?MO.access.outputs.get(sel.value):null; if(MO.port) midiSend(currentF()); }
+  function list(){ var keep=sel.value; sel.innerHTML=""; var none=document.createElement("option"); none.value=""; none.textContent="出力先を選ぶ"; sel.appendChild(none);
+    MO.access.outputs.forEach(function(o){ var x=document.createElement("option"); x.value=o.id; x.textContent=o.name; sel.appendChild(x); });
+    if(keep&&MO.access.outputs.get(keep)) sel.value=keep; sel.hidden=false; pick(); }
+  sel.onchange=pick;
+  b.onclick=function(){ if(!navigator.requestMIDIAccess){$("readout").textContent="このブラウザは MIDI 出力に未対応です（Chrome で使えます）";return;}
+    navigator.requestMIDIAccess().then(function(a){MO.access=a; a.onstatechange=list; list();},function(){$("readout").textContent="MIDI の使用が許可されませんでした";}); };
+  window.addEventListener("pagehide",midiQuiet);
+})();
 
 /* ---------- 自動演奏・録る ---------- */
 var timers={auto:null,sing:null,loop:null,gest:null};
