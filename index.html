@@ -335,6 +335,22 @@
       .quality-wave { width:100%; height:120px; background:#041219; border:1px solid #204550; border-radius:8px; }
       #qualityReadout { min-height:2.7em; color:#a4e2df; font-family:monospace; }
       @media(min-width:900px) { .transport { position:sticky; bottom:8px; z-index:10; background:rgba(3,18,24,.97); padding:12px; border:1px solid #285562; border-radius:10px; } }
+      /* VIS-CSS：画面の演出（音の計算には触れない） */
+      .stage { position: relative; z-index: 1; }
+      #visBg { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; }
+      #visFx, #visBloom { position: absolute; pointer-events: none; mix-blend-mode: screen; }
+      #visBloom { filter: blur(14px) saturate(1.7) brightness(1.1); opacity: 0.25; }
+      #visBtn { font: 11px var(--mono); letter-spacing: 0.14em; color: var(--ink-dim); background: transparent; border: 1px solid var(--panel-edge-dim); border-radius: 3px; padding: 2px 8px; cursor: pointer; }
+      body.vis .device { border-color: hsl(calc(190 + var(--vh, 0) * 1) 70% calc(26% + var(--lv, 0) * 34%)); box-shadow: 0 0 0 1px #000, 0 0 calc(34px + var(--lv, 0) * 70px) hsla(calc(192 + var(--vh, 0) * 1), 85%, 60%, calc(0.14 + var(--lv, 0) * 0.42)), inset 0 0 60px rgba(0, 20, 28, 0.8); }
+      body.vis .device { background: radial-gradient(700px 480px at 38% 34%, hsla(calc(195 + var(--vh, 0) * 1), 80%, 40%, calc(0.07 + var(--lv, 0) * 0.2)), transparent 70%), linear-gradient(180deg, #03141a 0%, var(--panel) 30%, #010608 100%); }
+      body.vis svg.tract #tonguePath { filter: drop-shadow(0 0 calc(4px + var(--lv, 0) * 16px) #3dff8e); }
+      body.vis svg.tract #upperLipG, body.vis svg.tract #lowerLipG { filter: drop-shadow(0 0 calc(3px + var(--lv, 0) * 12px) #ff8ae2); }
+      body.vis .formants .val { text-shadow: 0 0 calc(10px + var(--lv, 0) * 22px) currentColor; }
+      body.vis .tab[aria-pressed="true"] { box-shadow: 0 0 calc(10px + var(--lv, 0) * 18px) rgba(94, 231, 255, 0.5); }
+      body.vis .faceplate .vt { background: linear-gradient(90deg, #5ee7ff, #3dff8e, #ff8ae2, #ffb454, #5ee7ff); background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: visHue 14s linear infinite; }
+      @keyframes visHue { to { background-position: 300% 0; } }
+      body.vis .now-kana.vis-pop { animation: visPop 0.32s ease-out; }
+      @keyframes visPop { 0% { transform: scale(1.35); filter: brightness(1.9); } 100% { transform: none; filter: none; } }
     </style>
   </head>
   <body>
@@ -5342,6 +5358,477 @@
       }
       renderTract(poseCur);
       requestAnimationFrame(frame);
+      /* KYOKI-3D：本体の 3D ワイヤーフレームを狂気モードへ貸す。描いたあと本体の状態は元に戻す */
+      window.__tract3d = {
+        pose: function (cons, v) { return cons ? consPose(cons, v) : Object.assign({}, VPOSE[v] || NEUTRAL); },
+        draw: function (ctx, vp, p, voiced, ms, trail) {
+          if (!V3.ready) g3Init();
+          var keep = { voiced: V3.voiced, trail: V3.trail, lung: V3.lung, areas: V3.areas, breath: V3.breath }, mode = appMode, now = Date.now;
+          appMode = "phrase"; V3.voiced = voiced; V3.trail = (trail || []).map(g3Tongue); V3.lung = voiced ? 0.35 : 0.85; Date.now = function () { return ms; };
+          ctx.save(); ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.globalCompositeOperation = "lighter";
+          try { g3Scene(ctx, vp, p); }
+          finally { ctx.restore(); Date.now = now; appMode = mode; Object.keys(keep).forEach(function (k) { V3[k] = keep[k]; }); }
+        }
+      };
+
+      /* VIS-BEGIN — 画面の演出。出力の分析値を読むだけで、音のつなぎ方も値も変えない */
+      (function () {
+        var bg = document.createElement("canvas"); bg.id = "visBg"; bg.setAttribute("aria-hidden", "true");
+        document.body.insertBefore(bg, document.body.firstChild);
+        var wrap = document.querySelector(".tract-wrap"), svg = document.querySelector("svg.tract"), v3 = $("view3d");
+        var fx = document.createElement("canvas"); fx.id = "visFx"; fx.setAttribute("aria-hidden", "true"); wrap.appendChild(fx);
+        var bloom = document.createElement("canvas"); bloom.id = "visBloom"; bloom.width = 320; bloom.height = 190; bloom.setAttribute("aria-hidden", "true"); $("choirStage").appendChild(bloom);
+        $("choirStage").style.position = "relative";
+        var btn = document.createElement("button"); btn.id = "visBtn"; btn.type = "button"; document.querySelector(".faceplate").appendChild(btn);
+        var on = !(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+        try { var saved = localStorage.getItem("vt-vis"); if (saved) on = saved === "1"; } catch (e) {}
+        function setOn(v) {
+          on = v; document.body.classList.toggle("vis", on); btn.textContent = on ? "画面演出 ON" : "画面演出 OFF"; btn.setAttribute("aria-pressed", on ? "true" : "false");
+          bg.hidden = fx.hidden = bloom.hidden = !on;
+        }
+        btn.addEventListener("click", function () { setOn(!on); try { localStorage.setItem("vt-vis", on ? "1" : "0"); } catch (e) {} });
+        setOn(on);
+        var stars = []; for (var i = 0; i < 150; i++) stars.push({ x: Math.random(), y: Math.random(), z: 0.2 + Math.random() * 0.8, p: Math.random() * 7 });
+        var rings = [], sparks = [], freq = null, lv = 0, slow = 0, hue = 0, lastRing = 0, last = performance.now(), kana = "";
+        function size(c, w, h) { w = Math.round(w); h = Math.round(h); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } }
+        function tick(now) {
+          requestAnimationFrame(tick);
+          if (!on || document.hidden) return;
+          var show = $("kyoki"); if (show && !show.hidden) { last = now; return; }
+          var dt = Math.min(0.05, (now - last) / 1000); last = now;
+          var live = !!(AC && N && N.analyser && qualitySoundActive()), raw = 0;
+          if (live) {
+            if (!freq || freq.length !== N.analyser.frequencyBinCount) freq = new Uint8Array(N.analyser.frequencyBinCount);
+            N.analyser.getByteFrequencyData(freq);
+          }
+          var hz = live ? AC.sampleRate / N.analyser.fftSize : 1;
+          function band(f0, f1) { if (!live) return 0; var a = Math.floor(f0 / hz), b = Math.max(a + 1, Math.floor(f1 / hz)), m = 0; for (var k = a; k < b && k < freq.length; k++) m = Math.max(m, freq[k]); return m / 255; }
+          if (live) { var sum = 0; for (var q = 0; q < 24; q++) sum += band(60 + q * 160, 220 + q * 160); raw = Math.max(0, Math.min(1, (sum / 24 - 0.12) * 1.9)); }
+          lv += (raw - lv) * (raw > lv ? 0.4 : 0.07); slow += (lv - slow) * 0.04;
+          var targetHue = live ? Math.max(-30, Math.min(150, (dispF[1] - 900) / 1400 * 150 - 20)) : 0;
+          hue += (targetHue - hue) * 0.06;
+          var st = document.body.style; st.setProperty("--lv", lv.toFixed(3)); st.setProperty("--vh", hue.toFixed(1));
+          var H = 192 + hue, t = now / 1000;
+
+          /* 背景：星・極光・左右の分光柱 */
+          size(bg, innerWidth, innerHeight);
+          var g = bg.getContext("2d"), W = bg.width, Hh = bg.height;
+          g.clearRect(0, 0, W, Hh); g.globalCompositeOperation = "lighter";
+          for (var a = 0; a < 3; a++) {
+            var cx = W * (0.5 + 0.46 * Math.sin(t * 0.07 * (a + 1) + a * 2.1)), cy = Hh * (0.45 + 0.4 * Math.cos(t * 0.05 * (a + 1) + a)), r = Math.max(W, Hh) * (0.32 + slow * 0.25);
+            var gr = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+            gr.addColorStop(0, "hsla(" + (H + a * 55) + ",90%,52%," + (0.09 + lv * 0.2) + ")"); gr.addColorStop(1, "hsla(" + (H + a * 55) + ",90%,40%,0)");
+            g.fillStyle = gr; g.fillRect(0, 0, W, Hh);
+          }
+          stars.forEach(function (s) {
+            s.y -= dt * (0.006 + lv * 0.09) * s.z; if (s.y < 0) { s.y = 1; s.x = Math.random(); }
+            g.fillStyle = "hsla(" + (H + s.p * 12) + ",90%,80%," + (s.z * (0.25 + 0.3 * Math.sin(t * 1.7 + s.p) + lv * 0.5)) + ")";
+            g.fillRect(s.x * W, s.y * Hh, s.z * 2.2, s.z * (2.2 + lv * 9));
+          });
+          var side = Math.max(0, (W - 1090) / 2);
+          if (live && side > 30) for (var n = 0; n < 48; n++) {
+            var v = band(60 * Math.pow(80, n / 48), 60 * Math.pow(80, (n + 1) / 48)), len = v * v * v * (side - 14), y = Hh - (n + 1) * Hh / 48;
+            g.fillStyle = "hsla(" + (H + n * 3.4) + ",95%,62%," + (0.1 + v * 0.55) + ")";
+            g.fillRect(0, y, len, Hh / 48 - 3); g.fillRect(W - len, y, len, Hh / 48 - 3);
+          }
+          g.globalCompositeOperation = "source-over";
+
+          /* 断面図の上：唇から広がる波紋・F2 の色の火花・喉の光・頭をめぐる分光 */
+          var showSvg = !view3dOn && !anaOn;
+          fx.style.display = showSvg ? "" : "none";
+          if (showSvg) {
+            var sr = svg.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+            fx.style.left = (sr.left - wr.left) + "px"; fx.style.top = (sr.top - wr.top) + "px"; fx.style.width = sr.width + "px"; fx.style.height = sr.height + "px";
+            size(fx, sr.width, sr.height);
+            var c = fx.getContext("2d"), u = Math.min(sr.width / 640, sr.height / 600);
+            c.clearRect(0, 0, fx.width, fx.height); c.globalCompositeOperation = "lighter";
+            var at = function (id) { var b = $(id).getBoundingClientRect(); return { x: b.left + b.width / 2 - sr.left, y: b.top + b.height / 2 - sr.top, r: b.right - sr.left }; };
+            var lip = at("upperLipG"), low = at("lowerLipG"), fold = at("folds"), mx = Math.max(lip.r, low.r), my = (lip.y + low.y) / 2;
+            if (lv > 0.08 && now - lastRing > 150 - lv * 80) { lastRing = now; rings.push({ age: 0, power: lv, hue: H + 20 }); }
+            if (live) for (var k = 0; k < Math.round(lv * 5); k++) sparks.push({ x: mx, y: my, vx: (60 + Math.random() * 170) * u, vy: (Math.random() - 0.5) * 130 * u, age: 0, hue: H + Math.random() * 70 });
+            if (lv > 0.02) {
+              var glow = c.createRadialGradient(fold.x, fold.y, 0, fold.x, fold.y, (25 + lv * 75) * u);
+              glow.addColorStop(0, "hsla(40,100%,70%," + lv * 0.75 + ")"); glow.addColorStop(1, "hsla(30,100%,50%,0)");
+              c.fillStyle = glow; c.fillRect(0, 0, fx.width, fx.height);
+            }
+            rings = rings.filter(function (o) {
+              o.age += dt; if (o.age > 1.1) return false;
+              var rad = (12 + o.age * 190) * u, al = (1 - o.age / 1.1) * o.power;
+              c.strokeStyle = "hsla(" + o.hue + ",95%,68%," + al + ")"; c.lineWidth = (1 + o.power * 3) * u;
+              c.beginPath(); c.arc(mx, my, rad, -0.85, 0.85); c.stroke(); return true;
+            });
+            sparks = sparks.filter(function (o) {
+              o.age += dt; if (o.age > 0.9) return false; o.x += o.vx * dt; o.y += o.vy * dt;
+              c.fillStyle = "hsla(" + o.hue + ",100%,70%," + (1 - o.age / 0.9) + ")"; c.beginPath(); c.arc(o.x, o.y, (1 + (1 - o.age) * 2) * u, 0, 7); c.fill(); return true;
+            });
+            if (sparks.length > 260) sparks.splice(0, sparks.length - 260);
+            if (live) {
+              var ox = fx.width / 2 - 38 * u, oy = fx.height / 2 - 40 * u;
+              for (var m = 0; m < 90; m++) {
+                var val = band(60 + m * 55, 115 + m * 55), ang = Math.PI * (0.72 + m / 90 * 1.56), r0 = 262 * u, r1 = r0 + val * val * val * 48 * u;
+                c.strokeStyle = "hsla(" + (H + m * 1.6) + ",95%,64%," + val * 0.9 + ")"; c.lineWidth = 2.6 * u;
+                c.beginPath(); c.moveTo(ox + Math.cos(ang) * r0, oy + Math.sin(ang) * r0); c.lineTo(ox + Math.cos(ang) * r1, oy + Math.sin(ang) * r1); c.stroke();
+              }
+            }
+          }
+
+          /* 立体の全景：同じ絵を小さく写してぼかし、光をにじませる */
+          var show3 = view3dOn && !v3.hidden;
+          bloom.style.display = show3 ? "" : "none";
+          if (show3) {
+            bloom.style.left = v3.offsetLeft + "px"; bloom.style.top = v3.offsetTop + "px"; bloom.style.width = v3.offsetWidth + "px"; bloom.style.height = v3.offsetHeight + "px";
+            var bc = bloom.getContext("2d"); bc.drawImage(v3, 0, 0, bloom.width, bloom.height);
+            bloom.style.opacity = (0.16 + lv * 0.3).toFixed(2);
+          }
+
+          var nk = $("nowKana");
+          if (nk.textContent !== kana) { kana = nk.textContent; nk.classList.remove("vis-pop"); void nk.offsetWidth; nk.classList.add("vis-pop"); }
+        }
+        requestAnimationFrame(tick);
+      })();
+      /* VIS-END */
     </script>
+    <!-- KYOKI-BEGIN：狂気モード（演出）。本体の合成器・ANAT 層とは別の音の経路で、本体の音は変えない -->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DotGothic16&display=swap" />
+    <style>
+      #kyokiOpen { font: 700 12px var(--sans); letter-spacing: 0.1em; color: #fff; background: linear-gradient(90deg, #d6202a, #ff8a00); border: 0; border-radius: 3px; padding: 4px 11px; cursor: pointer; }
+      #kyoki { position: fixed; inset: 0; z-index: 100; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 10px; }
+      #kyoki[hidden] { display: none; }
+      #kyokiCv { width: min(96vw, calc(100vh - 110px)); aspect-ratio: 1; background: #120406; }
+      .kyoki-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; color: #bbb; font: 12px var(--sans); }
+      .kyoki-row button, .kyoki-row a { font: 700 13px var(--sans); color: #fff; background: #1c1c22; border: 1px solid #666; border-radius: 5px; padding: 8px 14px; cursor: pointer; text-decoration: none; }
+    </style>
+    <div id="kyoki" hidden role="dialog" aria-label="狂気モード">
+      <canvas id="kyokiCv" width="1080" height="1080"></canvas>
+      <div class="kyoki-row">
+        <button type="button" id="kyokiPlay">▶ 上演（約30秒）</button>
+        <button type="button" id="kyokiRec">● 録画しながら上演</button>
+        <button type="button" id="kyokiWav">音だけ WAV</button>
+        <a id="kyokiDl" hidden>動画を保存</a>
+        <button type="button" id="kyokiClose">閉じる (Esc)</button>
+      </div>
+      <div class="kyoki-row" id="kyokiMsg">大きな音と激しい動きが出ます。声も鳴り物もブラウザで合成する演出です。</div>
+    </div>
+    <script>
+    (function () {
+      "use strict";
+      /* KYOKI-CORE-BEGIN */
+      var BAR = 1.6, BEAT = 0.4, END = 31;
+      var VF = { a: [755, 1175, 2860], i: [315, 2240, 3040], u: [375, 1360, 2280], e: [500, 1770, 2620], o: [500, 860, 2740] };
+      var TWISTER = ["na", "ma", "mu", "gi", "na", "ma", "go", "me", "na", "ma", "ta", "ma", "go"];
+      var KANA = { na: "な", ma: "ま", mu: "む", gi: "ぎ", go: "ご", me: "め", ta: "た", gyo: "ぎょ" };
+      /* こぶし風の節（半音）。陰旋法ふうの上下 */
+      var TUNE = [0, 0, 5, 1, 0, 7, 8, 7, 5, 1, 5, 1, 0];
+      var SCENES = [
+        { at: 0, key: "hook", title: "早口言葉、極めます", sub: "" },
+        { at: 1, key: "lv1", title: "まずは普通に", sub: "Lv.1" },
+        { at: 4, key: "lv2", title: "2倍速", sub: "Lv.2" },
+        { at: 7, key: "lv3", title: "煩悩 百八人", sub: "Lv.3" },
+        { at: 10, key: "break", title: "……いける", sub: "" },
+        { at: 11, key: "drop", title: "限界突破", sub: "Lv.∞" },
+        { at: 15, key: "rise", title: "もっと もっと もっと", sub: "" },
+        { at: 16, key: "kamu", title: "", sub: "" },
+        { at: 17.5, key: "end", title: "噛みました", sub: "声も骨組みもブラウザで合成" }
+      ];
+      function sceneAt(t) { var s = SCENES[0]; SCENES.forEach(function (x) { if (t >= x.at * BAR) s = x; }); return s; }
+      function buildScore() {
+        var ev = [];
+        function say(start, step, count, opt) {
+          for (var i = 0; i < count; i++) {
+            var k = i % TWISTER.length;
+            ev.push({ type: "mora", t: start + i * step, d: step * 0.96, m: TWISTER[k], midi: opt.midi + (opt.tune ? TUNE[k] : (k % 4 === 2 ? 3 : 0)), n: opt.n, vol: opt.vol, kobushi: !!opt.kobushi });
+          }
+        }
+        function hit(t, type, vol, f) { ev.push({ type: type, t: t, vol: vol === undefined ? 1 : vol, f: f }); }
+        hit(0, "ki", 1); hit(0.22, "ki", 1);
+        ["na", "ma", "mu", "gi"].forEach(function (m, i) { ev.push({ type: "mora", t: 0.45 + i * 0.22, d: 0.21, m: m, midi: 57 + (i === 2 ? 5 : 0), n: 6, vol: 1.2, kobushi: i === 3 }); });
+        say(1 * BAR, BEAT / 2, 23, { midi: 48, n: 1, vol: 1 });
+        say(4 * BAR, BEAT / 4, 48, { midi: 50, n: 3, vol: 0.9, tune: true });
+        say(7 * BAR, BEAT / 8, 96, { midi: 52, n: 6, vol: 0.85, tune: true });
+        say(11 * BAR, BEAT / 4, 64, { midi: 57, n: 6, vol: 0.95, tune: true, kobushi: true });
+        for (var r = 0, t = 15 * BAR; r < 23; r++) { var st = 0.095 - r * 0.0024; ev.push({ type: "mora", t: t, d: st, m: TWISTER[r % 13], midi: 55 + r, n: 3, vol: 0.8 }); t += st; }
+        [["na", 0, 0.42, 55], ["ma", 0.45, 0.42, 55], ["ta", 0.9, 0.42, 58], ["ma", 1.35, 0.42, 55], ["gyo", 1.85, 0.75, 62]].forEach(function (x) {
+          ev.push({ type: "mora", t: 16 * BAR + x[1], d: x[2], m: x[0], midi: x[3], n: 1, vol: 1.3, kobushi: x[0] === "gyo" });
+        });
+        for (var b = 1 * BAR; b < 4 * BAR - 0.01; b += BEAT) hit(b, "moku", 0.8);
+        for (var c = 4 * BAR; c < 10 * BAR - 0.01; c += BEAT) { hit(c, "kick", 0.9); hit(c + BEAT / 2, "moku", 0.7); if (c >= 7 * BAR) { hit(c + BEAT / 4, "hat", 0.5); hit(c + BEAT * 0.75, "hat", 0.5); } }
+        hit(10 * BAR + 0.15, "shishi", 1); ev.push({ type: "homii", t: 10 * BAR + 0.4, d: 1.1, vol: 0.9 });
+        for (var d = 11 * BAR, q = 0; d < 15 * BAR - 0.01; d += BEAT, q++) { hit(d, "kick", 1); hit(d + BEAT / 2, "hat", 0.6); if (q % 2) hit(d, "taiko", 0.9); hit(d + BEAT * 0.75, "moku", 0.6); ev.push({ type: "bass", t: d, d: BEAT * 0.92, midi: [33, 33, 36, 31][Math.floor(q / 4) % 4], vol: 0.8, wob: q % 4 === 3 ? 12 : 5 }); }
+        for (var e = 15 * BAR, s = 0.2; e < 16 * BAR - 0.05; e += s, s = Math.max(0.05, s * 0.88)) hit(e, "taiko", 0.55);
+        hit(11 * BAR, "ki", 1); hit(17.5 * BAR, "bell", 1); hit(17.5 * BAR, "ki", 0.8);
+        return ev.sort(function (x, y) { return x.t - y.t; });
+      }
+      function parts(m) { return { c: m.slice(0, -1), v: m.slice(-1) }; }
+      /* KYOKI-CORE-END */
+      var SCORE = buildScore();
+      var $ = function (id) { return document.getElementById(id); };
+      function hz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+      /* ---------- 音 ---------- */
+      function schedule(ctx, dest, t0, list) {
+        var out = ctx.createGain(); out.gain.value = 0.85; out.connect(dest);
+        var len = Math.floor(ctx.sampleRate * 2), nb = ctx.createBuffer(1, len, ctx.sampleRate), nd = nb.getChannelData(0), seed = 7;
+        for (var j = 0; j < len; j++) { seed = (seed * 16807) % 2147483647; nd[j] = seed / 1073741823.5 - 1; }
+        var hall = ctx.createConvolver(), ir = ctx.createBuffer(2, ctx.sampleRate * 2, ctx.sampleRate), wet = ctx.createGain(); wet.gain.value = 0.16;
+        for (var ch = 0; ch < 2; ch++) { var x = ir.getChannelData(ch); for (var k = 0; k < x.length; k++) x[k] = nd[(k * (ch ? 7 : 3)) % len] * Math.pow(1 - k / x.length, 3.5); }
+        hall.buffer = ir; hall.connect(wet); wet.connect(out);
+        var send = ctx.createGain(); send.connect(out); send.connect(hall);
+        function gain(v, to) { var g = ctx.createGain(); g.gain.value = v; g.connect(to || send); return g; }
+        function env(g, t, a, peak, d) { g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d); }
+        function osc(type, f, t, d, to) { var o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, t); o.connect(to); o.start(t); o.stop(t + d + 0.05); return o; }
+        function filt(type, f, q, to) { var b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; b.connect(to); return b; }
+        function noise(t, d, type, f, q, peak, to) { var g = gain(0, to); env(g, t, 0.002, peak, d); var fl = filt(type, f, q, g), s = ctx.createBufferSource(); s.buffer = nb; s.connect(fl); s.start(t, (t * 0.37) % 1); s.stop(t + d + 0.05); }
+        function mora(e, t) {
+          var p = parts(e.m), vf = VF[p.v], n = e.n, d = e.d;
+          var closed = p.c === "g" || p.c === "t" || p.c === "gy", nasal = p.c === "n" || p.c === "m";
+          var on = closed ? Math.min(0.04, d * 0.28) : 0, cd = Math.min(0.05, d * 0.35);
+          var start = nasal ? [250, p.c === "m" ? 900 : 1500, 2200] : p.c === "gy" ? VF.i : p.c === "g" ? [250, 1900, 2400] : p.c === "t" ? [300, 1800, 2900] : vf;
+          if (p.c === "t") noise(t + on - 0.012, 0.025, "highpass", 3500, 0.7, 0.35 * e.vol);
+          if (p.c === "g" || p.c === "gy") noise(t + on - 0.012, 0.02, "bandpass", 1900, 2, 0.4 * e.vol);
+          for (var v = 0; v < n; v++) {
+            var side = v % 2 ? -1 : 1, step = Math.ceil(v / 2), body = 1 + side * step * 0.07;
+            var octave = n > 3 && v >= n - 2 ? 12 : n > 1 && v === 1 ? -12 : 0;
+            var f0 = hz(e.midi + octave) * Math.pow(2, side * step * 7 / 1200);
+            var g = ctx.createGain(), pan = ctx.createStereoPanner(); pan.pan.value = n > 1 ? Math.max(-0.9, Math.min(0.9, side * step / 3)) : 0; g.connect(pan); pan.connect(send);
+            var s = t + on + v * 0.004, stop = t + d;
+            g.gain.setValueAtTime(0.0001, t); g.gain.setValueAtTime(0.0001, s);
+            g.gain.linearRampToValueAtTime(0.5 * e.vol / Math.sqrt(n) * (nasal ? 0.6 : 1), s + 0.008);
+            g.gain.linearRampToValueAtTime(0.5 * e.vol / Math.sqrt(n), s + cd);
+            g.gain.setValueAtTime(0.5 * e.vol / Math.sqrt(n), Math.max(s + cd, stop - 0.018)); g.gain.linearRampToValueAtTime(0.0001, stop + 0.006);
+            var src = ctx.createOscillator(); src.type = "sawtooth"; src.frequency.setValueAtTime(f0 * 0.96, t); src.frequency.linearRampToValueAtTime(f0, t + Math.min(0.04, d * 0.4)); src.start(t); src.stop(stop + 0.05);
+            if (e.kobushi && d > 0.07) { var lfo = ctx.createOscillator(), depth = ctx.createGain(); lfo.frequency.value = d > 0.3 ? 7 : 14; depth.gain.value = d > 0.3 ? 130 : 90; lfo.connect(depth); depth.connect(src.detune); lfo.start(t); lfo.stop(stop + 0.05); }
+            if (e.m === "gyo") { src.frequency.setValueAtTime(f0, t + 0.25); src.frequency.exponentialRampToValueAtTime(f0 * 0.45, stop); }
+            [0, 1, 2].forEach(function (b) {
+              var q = Math.max(2, vf[b] * body / [90, 110, 160][b]), a = ctx.createGain(); a.gain.value = [1, 0.75, 0.4][b] * Math.sqrt(q) * 0.62; a.connect(g);
+              var f = filt("bandpass", start[b] * body, q, a); f.frequency.setValueAtTime(start[b] * body, t); f.frequency.setValueAtTime(start[b] * body, s); f.frequency.linearRampToValueAtTime(vf[b] * body, s + cd); src.connect(f);
+            });
+          }
+        }
+        list.forEach(function (e) {
+          var t = t0 + e.t, v = e.vol, g, o;
+          if (e.type === "mora") mora(e, t);
+          else if (e.type === "kick") { g = gain(0, out); env(g, t, 0.003, 0.75 * v, 0.24); o = osc("sine", 150, t, 0.3, g); o.frequency.exponentialRampToValueAtTime(42, t + 0.14); }
+          else if (e.type === "taiko") { g = gain(0); env(g, t, 0.003, 0.55 * v, 0.3); o = osc("triangle", 115, t, 0.35, g); o.frequency.exponentialRampToValueAtTime(62, t + 0.2); noise(t, 0.07, "lowpass", 700, 0.7, 0.4 * v); }
+          else if (e.type === "moku") { g = gain(0); env(g, t, 0.001, 0.4 * v, 0.07); o = osc("sine", 760, t, 0.09, g); o.frequency.exponentialRampToValueAtTime(520, t + 0.06); noise(t, 0.012, "bandpass", 1600, 3, 0.3 * v); }
+          else if (e.type === "ki") { [2090, 3170].forEach(function (f) { var a = gain(0); env(a, t, 0.001, 0.28 * v, 0.13); osc("sine", f, t, 0.15, a); }); noise(t, 0.02, "highpass", 2500, 0.7, 0.55 * v); }
+          else if (e.type === "hat") noise(t, 0.035, "highpass", 7500, 0.7, 0.25 * v, out);
+          else if (e.type === "shishi") { g = gain(0); env(g, t, 0.001, 0.8 * v, 0.28); osc("sine", 430, t, 0.32, g); noise(t, 0.03, "bandpass", 900, 4, 0.9 * v); }
+          else if (e.type === "bell") [[98, 1], [196.7, 0.6], [294, 0.35], [411, 0.3], [547, 0.16]].forEach(function (p) { var a = gain(0); env(a, t, 0.006, 0.4 * p[1] * v, 2.6 / (0.6 + p[0] / 300)); osc("sine", p[0], t, 3, a); osc("sine", p[0] * 1.006, t, 3, a); });
+          else if (e.type === "bass") {
+            g = gain(0, out); env(g, t + 0.05, 0.02, 0.3 * v, e.d - 0.07);
+            var lp = filt("lowpass", 420, 9, g), l = ctx.createOscillator(), ld = ctx.createGain(); l.frequency.value = e.wob; ld.gain.value = 330; l.connect(ld); ld.connect(lp.frequency); l.start(t); l.stop(t + e.d + 0.05);
+            osc("sawtooth", hz(e.midi), t, e.d, lp); osc("square", hz(e.midi - 12), t, e.d, lp);
+          } else if (e.type === "homii") {
+            g = gain(0); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.9 * v, t + 0.15); g.gain.setValueAtTime(0.9 * v, t + e.d - 0.2); g.gain.linearRampToValueAtTime(0.0001, t + e.d);
+            var w2 = filt("bandpass", 600, 35, g), w1 = filt("bandpass", 600, 35, w2); osc("sawtooth", 110, t, e.d, w1); osc("sawtooth", 110, t, e.d, filt("lowpass", 350, 1, gain(0.12, g)));
+            [6, 8, 9, 10, 12, 9, 13].forEach(function (h, i) { [w1, w2].forEach(function (w) { w.frequency.setTargetAtTime(110 * h, t + i * 0.14, 0.015); }); });
+          }
+        });
+      }
+
+      /* ---------- 絵（時刻 t だけで決まる） ---------- */
+      var cv = $("kyokiCv"), c = cv.getContext("2d"), calm = !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+      function rnd(i) { var x = Math.sin(i * 127.1 + 31.7) * 43758.5453; return x - Math.floor(x); }
+      function moraAt(t) { var m = null, idx = 0, n = 0; for (var i = 0; i < SCORE.length; i++) { var e = SCORE[i]; if (e.t > t) break; if (e.type === "mora") { n++; if (t < e.t + e.d) { m = e; idx = n; } else idx = n; } } return { e: m, count: idx }; }
+      function lastHit(t, type) { var r = -9; for (var i = 0; i < SCORE.length && SCORE[i].t <= t; i++) if (SCORE[i].type === type) r = SCORE[i].t; return t - r; }
+      var MOUTH = { a: [0.8, 0.9], i: [1.05, 0.2], u: [0.3, 0.32], e: [0.95, 0.5], o: [0.5, 0.75] };
+      /* いまの口の形：直前の母音 → 子音の構え → 母音 */
+      var MORAS = SCORE.filter(function (e) { return e.type === "mora"; });
+      function mix(a, b, k) { var o = {}; Object.keys(b).forEach(function (n) { o[n] = a[n] + (b[n] - a[n]) * k; }); return o; }
+      function poseAt(t) {
+        var T = window.__tract3d, prev = null, e = null;
+        for (var i = 0; i < MORAS.length && MORAS[i].t <= t; i++) { prev = e; e = MORAS[i]; }
+        if (!e) return T.pose("", "n");
+        var p = parts(e.m), v = T.pose("", p.v), from = prev ? T.pose("", parts(prev.m).v) : T.pose("", "n"), u = t - e.t;
+        if (u >= e.d) return mix(v, T.pose("", "n"), Math.min(1, (u - e.d) * 6));
+        if (!p.c) return mix(from, v, Math.min(1, u / 0.03));
+        var c = T.pose(p.c === "gy" ? "g" : p.c, p.v), cd = Math.min(0.07, e.d * 0.5);
+        return u < cd * 0.5 ? mix(from, c, u / (cd * 0.5)) : mix(c, v, Math.min(1, (u - cd * 0.5) / cd));
+      }
+      function sheet(w, h) { var x = document.createElement("canvas"); x.width = w; x.height = h; return x; }
+      var sprites = [0, 1, 2].map(function () { return sheet(600, 600); }), tinted = [0, 1, 2].map(function () { return sheet(600, 600); }), big = sheet(1080, 1080);
+      /* 頭1つ（3D の線画）を板に描く。yaw：0=横顔、1.57=正面 */
+      function wire(target, vp, t, e, trail) {
+        var x = target.getContext("2d"); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, target.width, target.height);
+        window.__tract3d.draw(x, vp, poseAt(t), !!e, t * 1000, trail ? [poseAt(t - 0.2), poseAt(t - 0.13), poseAt(t - 0.07)] : []);
+        if (!vp.chest) { /* 首から下の長い線は下へ向かって消す */
+          var y0 = vp.cy + 165 * vp.zoom, y1 = vp.cy + 285 * vp.zoom, fade = x.createLinearGradient(0, y0, 0, y1);
+          fade.addColorStop(0, "rgba(0,0,0,0)"); fade.addColorStop(1, "rgba(0,0,0,1)");
+          x.save(); x.globalCompositeOperation = "destination-out"; x.fillStyle = fade; x.fillRect(0, y0, target.width, Math.max(0, target.height - y0)); x.restore();
+        }
+      }
+      function put(img, x, y, size, rot, alpha) { c.save(); c.translate(x, y); c.rotate(rot || 0); c.globalAlpha = alpha === undefined ? 1 : alpha; c.drawImage(img, -size / 2, -size / 2, size, size); c.restore(); }
+      /* 3色の頭を向き違いで作る（大人数はこれを写して並べる） */
+      function crowd(t, e, spin) {
+        return [0, 1, 2].map(function (n) {
+          wire(sprites[n], { cx: 300, cy: 300, zoom: 1.08, yaw: 0.75 + n * 0.5 + spin, pitch: 0.1, lw: 2.6, lod: true }, t, e, false);
+          var x = tinted[n].getContext("2d"); x.clearRect(0, 0, 600, 600); x.filter = ["none", "hue-rotate(110deg)", "hue-rotate(215deg)"][n]; x.drawImage(sprites[n], 0, 0); x.filter = "none";
+          return tinted[n];
+        });
+      }
+      function hero(t, e, vp, hue, glow) {
+        wire(big, vp, t, e, true);
+        c.save(); c.globalCompositeOperation = "lighter";
+        if (hue) c.filter = "hue-rotate(" + hue + "deg)";
+        c.drawImage(big, 0, 0);
+        c.filter = "blur(" + (glow || 10) + "px)" + (hue ? " hue-rotate(" + hue + "deg)" : ""); c.globalAlpha = 0.75; c.drawImage(big, 0, 0);
+        c.restore();
+      }
+      var KFONT = { w: "400", f: "'DotGothic16','Hiragino Kaku Gothic ProN',monospace" };
+      /* 画面の字は DotGothic16（Google Fonts）。取れないときは端末の字で描く */
+      function fontReady() {
+        if (!document.fonts) return Promise.resolve();
+        var all = SCENES.map(function (s) { return s.title + s.sub; }).join("") + Object.keys(KANA).map(function (k) { return KANA[k]; }).join("") + "音原案へのオマージュ：0123456789";
+        var load = document.fonts.load("400 100px 'DotGothic16'", all).catch(function () {});
+        return Promise.race([load, new Promise(function (r) { setTimeout(r, 4000); })]);
+      }
+      function text(s, x, y, size, fill, rot) {
+        c.save(); c.translate(x, y); c.rotate(rot || 0); c.font = KFONT.w + " " + size + "px " + KFONT.f; c.textAlign = "center"; c.textBaseline = "middle";
+        var wide = c.measureText(s).width; if (wide > 1020) c.scale(1020 / wide, 1020 / wide);
+        c.lineJoin = "round"; c.lineWidth = size * 0.2; c.strokeStyle = "#0b0204"; c.strokeText(s, 0, 0); c.fillStyle = fill; c.fillText(s, 0, 0); c.restore();
+      }
+      function draw(t) {
+        var sc = sceneAt(t), cur = moraAt(t), e = cur.e;
+        var since = t - sc.at * BAR, kick = Math.max(0, 1 - lastHit(t, "kick") * 7);
+        var bg = { hook: "#14040a", lv1: "#020c10", lv2: "#0b0418", lv3: "#120703", break: "#010507", drop: "#0a0016", rise: "#190008", kamu: "#020a0e", end: "#010507" }[sc.key];
+        c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.filter = "none"; c.globalCompositeOperation = "source-over"; c.fillStyle = bg; c.fillRect(0, 0, 1080, 1080);
+        var mad = { hook: 0.6, lv1: 0, lv2: 0.4, lv3: 0.65, break: 0, drop: 1, rise: 1, kamu: 0, end: 0 }[sc.key], still = calm ? 0 : t;
+        /* 床と奥の格子 */
+        c.strokeStyle = "rgba(94,231,255,0.13)"; c.lineWidth = 1.5;
+        for (var gx = -12; gx <= 12; gx++) { c.beginPath(); c.moveTo(540 + gx * 22, 700); c.lineTo(540 + gx * 190, 1080); c.stroke(); }
+        for (var gy = 0; gy < 9; gy++) { var yy = 700 + Math.pow((gy + still * 1.5 % 1) / 9, 2) * 380; c.beginPath(); c.moveTo(0, yy); c.lineTo(1080, yy); c.stroke(); }
+        if (!calm && (sc.key === "drop" || sc.key === "rise" || sc.key === "lv3")) c.translate((rnd(Math.floor(t * 24)) - 0.5) * 18 * kick, (rnd(Math.floor(t * 24) + 9) - 0.5) * 18 * kick);
+        /* 集中線 */
+        if (mad > 0.3) {
+          var fr = calm ? 0 : Math.floor(t * 12); c.fillStyle = "rgba(120,230,255," + (0.05 + mad * 0.09) + ")";
+          for (var i = 0; i < 80; i++) { var a = i / 80 * 6.283 + rnd(i + fr) * 0.07, inner = 380 + rnd(i * 3 + fr) * 240, wd = 0.004 + rnd(i * 7) * 0.012;
+            c.beginPath(); c.moveTo(540 + Math.cos(a) * inner, 540 + Math.sin(a) * inner); c.lineTo(540 + Math.cos(a - wd) * 900, 540 + Math.sin(a - wd) * 900); c.lineTo(540 + Math.cos(a + wd) * 900, 540 + Math.sin(a + wd) * 900); c.fill(); }
+        }
+        /* 鳥居の回廊（線） */
+        if (sc.key === "drop" || sc.key === "rise") {
+          for (var g = 8; g >= 0; g--) { var z = ((g + (still * 2.5 % 1)) / 9), sz = 0.12 + Math.pow(1 - z, 2.2) * 1.5;
+            c.save(); c.translate(540, 560); c.scale(sz, sz); c.strokeStyle = "rgba(255,80,50," + (0.12 + (1 - z) * 0.45) + ")"; c.lineWidth = 6; c.strokeRect(-370, -330, 60, 760); c.strokeRect(310, -330, 60, 760); c.strokeRect(-460, -430, 920, 66); c.strokeRect(-405, -290, 810, 44); c.restore(); }
+        }
+        if (window.__tract3d) {
+          var front = 1.5708;
+          if (sc.key === "hook") hero(t, e, { cx: 540, cy: 590, zoom: 2.15 - Math.min(1, since) * 0.45, yaw: front - Math.min(1.2, since * 1.1), pitch: 0.05, lw: 2.4 }, 0, 14);
+          else if (sc.key === "lv1") hero(t, e, { cx: 540, cy: 570, zoom: 1.6, yaw: 0.85 + (calm ? 0 : Math.sin(since * 1.1) * 0.65), pitch: 0.14, lw: 2.2, labels: false }, 0, 10);
+          else if (sc.key === "lv2") { var k2 = crowd(t, e, calm ? 0 : Math.sin(t * 2.2) * 0.7); for (var r = 0; r < 4; r++) for (var q = 0; q < 4; q++) put(k2[(r + q) % 3], 165 + q * 250, 270 + r * 210 - kick * 12, 285, ((r + q) % 2 ? 1 : -1) * kick * 0.14); }
+          else if (sc.key === "lv3") {
+            var k3 = crowd(t, e, calm ? 0 : t * 1.3);
+            c.globalCompositeOperation = "lighter";
+            [[18, 160, 100], [36, 300, 105], [54, 450, 112]].forEach(function (ring, ri) { for (var k = 0; k < ring[0]; k++) { var an = k / ring[0] * 6.283 + (calm ? 0 : t * (ri % 2 ? -0.5 : 0.42)); put(k3[(k + ri) % 3], 540 + Math.cos(an) * ring[1], 580 + Math.sin(an) * ring[1] * 0.93, ring[2], an + 1.571, 0.9); } });
+            c.globalCompositeOperation = "source-over";
+            hero(t, e, { cx: 540, cy: 580, zoom: 0.62 + kick * 0.08, yaw: front + Math.sin(still * 3) * 0.5, pitch: 0, lw: 2 }, 190, 8);
+          } else if (sc.key === "drop" || sc.key === "rise") {
+            var grow = sc.key === "rise" ? since / BAR * 1.6 : 0, k4 = crowd(t, e, calm ? 0 : t * 2.4);
+            c.globalCompositeOperation = "lighter";
+            for (var m = 0; m < 12; m++) { var am = m / 12 * 6.283 + still * 1.4; put(k4[m % 3], 540 + Math.cos(am) * 440, 580 + Math.sin(am) * 390, 230, am + 1.571); }
+            c.globalCompositeOperation = "source-over";
+            hero(t, e, { cx: 540, cy: 590, zoom: 1.5 + kick * 0.25 + grow, yaw: calm ? 0.8 : (t - 11 * BAR) * 2.1, pitch: Math.sin(still * 1.7) * 0.22, lw: 2.8 }, calm ? 0 : Math.floor((t - 11 * BAR) / BAR) * 78, 14);
+          } else if (sc.key === "break") hero(t, e, { cx: 540, cy: 400, zoom: 1.02, yaw: 0.9 - since * 0.35, pitch: 0.12, lw: 2, chest: true }, 0, 12);
+          else if (sc.key === "kamu") { var oops = e && e.m === "gyo"; hero(t, e, { cx: oops ? 430 : 500, cy: 600, zoom: 2.35 + (oops ? (t - e.t) * 1.3 : 0), yaw: 0, pitch: 0, lw: 2.4 }, oops ? 160 : 0, 12); }
+          else if (sc.key === "end") {
+            hero(t, null, { cx: 540, cy: 600, zoom: 1.35, yaw: 0.7 + since * 0.12, pitch: -0.12, lw: 2 }, 0, 9);
+            c.strokeStyle = "#8fdcff"; c.lineWidth = 5; var dy = 450 + Math.min(1, since) * 110; c.beginPath(); c.moveTo(790, dy - 50); c.quadraticCurveTo(835, dy + 20, 790, dy + 28); c.quadraticCurveTo(745, dy + 20, 790, dy - 50); c.stroke();
+          }
+        }
+        if (sc.key === "break" && since > 0.4) for (var w = 0; w < 7; w++) { var ph = (since * 1.4 + w / 7) % 1; c.strokeStyle = "rgba(120,240,255," + (1 - ph) * 0.8 + ")"; c.lineWidth = 4; c.beginPath(); c.arc(680, 520, 30 + ph * 480, -0.9, 0.9); c.stroke(); }
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        /* いま言っている字を大きく叩きつける */
+        if (e && sc.key !== "hook" && sc.key !== "end") {
+          var big = sc.key === "kamu" ? 300 : 190, pos = rnd(cur.count);
+          var kx = sc.key === "kamu" || sc.key === "lv1" ? 880 : 150 + (cur.count % 2) * 780, ky = sc.key === "lv1" || sc.key === "kamu" ? 360 : 300 + pos * 520;
+          if (e.m === "gyo") kx = 750;
+          text(KANA[e.m], kx, ky, big, e.m === "gyo" ? "#ff3030" : "#ffe94a", (pos - 0.5) * 0.5);
+        }
+        if (sc.key === "hook" && e) text("なまむぎ".slice(0, cur.count), 540, 900, 210, "#ffe94a", -0.06);
+        if (sc.title) text(sc.title, 540, sc.key === "end" ? 215 : 120, sc.key === "end" ? 170 : 90 + Math.max(0, 1 - since * 5) * 45, "#fff", 0);
+        if (sc.sub) text(sc.sub, 540, sc.key === "end" ? 960 : 1010, sc.key === "end" ? 54 : 76, sc.key === "end" ? "#cfd8e0" : "#7ff5ff", 0);
+        if (sc.key === "lv2" || sc.key === "lv3" || sc.key === "drop" || sc.key === "rise") text(cur.count + " 音", 900, 1015, 52, "#fff", 0);
+        if (sc.key === "end") text("原案へのオマージュ：Chimera Vocal Synth (jamesondh)", 540, 1030, 30, "#8fb4c0", 0);
+        /* 場面の切れ目の白い一瞬（最短でも 1.6 秒あき） */
+        if (!calm && (sc.key === "drop" || sc.key === "lv2" || sc.key === "lv3") && since < 0.16) { c.fillStyle = "rgba(255,255,255," + (0.8 * (1 - since / 0.16)) + ")"; c.fillRect(0, 0, 1080, 1080); }
+      }
+
+      /* ---------- 上演・録画・書き出し ---------- */
+      var ac = null, raf = 0, recorder = null, url = null, made = null, turn = 0;
+      function msg(s) { $("kyokiMsg").textContent = s; }
+      function stop() {
+        turn++; cancelAnimationFrame(raf); raf = 0;
+        if (recorder) { var r = recorder; recorder = null; if (r.state !== "inactive") r.stop(); }
+        if (ac) { ac.close(); ac = null; }
+      }
+      function play(record) {
+        stop(); $("kyokiDl").hidden = true;
+        ac = new (window.AudioContext || window.webkitAudioContext)(); ac.resume();
+        var bus = ac.createGain(); bus.connect(ac.destination);
+        if (record) {
+          if (!window.MediaRecorder || !cv.captureStream) { msg("このブラウザは録画に未対応です。画面収録を使ってください。"); record = false; }
+          else {
+            var md = ac.createMediaStreamDestination(); bus.connect(md); draw(0);
+            var stream = new MediaStream(cv.captureStream(30).getVideoTracks().concat(md.stream.getAudioTracks()));
+            var type = ["video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4", "video/webm"].filter(function (x) { return MediaRecorder.isTypeSupported(x); })[0];
+            var rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 8000000 }), chunks = [];
+            rec.ondataavailable = function (e) { chunks.push(e.data); };
+            rec.onstop = function () {
+              if (!rec.complete) return;
+              if (url) URL.revokeObjectURL(url); var mp4 = type.indexOf("mp4") >= 0; url = URL.createObjectURL(new Blob(chunks, { type: mp4 ? "video/mp4" : "video/webm" }));
+              var a = $("kyokiDl"); a.href = url; a.download = "kyoki-hayakuchi." + (mp4 ? "mp4" : "webm"); a.hidden = false; msg("録画できました。「動画を保存」を押してください。");
+            };
+            recorder = rec; rec.start(500);
+          }
+        }
+        /* 音は先に全部作ってから鳴らす（数百の声を鳴らしながら組むと遅いマシンで途切れる） */
+        var mine = turn, ctx = ac; msg("音を作っています…");
+        made = made || render();
+        Promise.all([made, fontReady()]).then(function (got) { var buf = got[0];
+          if (mine !== turn) return;
+          for (var w = 0.1; w < END; w += 0.37) draw(w); draw(0); /* 初めて描く大きな字は遅いので、先に一度描いておく */
+          var t0 = ctx.currentTime + 0.15, src = ctx.createBufferSource(); src.buffer = buf; src.connect(bus); src.start(t0);
+          msg(record ? "録画中。終わるまでこのタブを表示したままにしてください。" : "上演中");
+          (function loop() {
+          var t = Math.max(0, ac.currentTime - t0); draw(Math.min(t, END));
+          if (t < END) raf = requestAnimationFrame(loop); else { if (recorder) recorder.complete = true; stop(); if (!record) msg("終わり。もう一回どうぞ。"); }
+          })();
+        }, function (err) { made = null; stop(); msg("音を作れませんでした: " + err.message); });
+      }
+      function wavBlob(buf) {
+        var n = buf.length, ab = new ArrayBuffer(44 + n * 4), v = new DataView(ab), L = buf.getChannelData(0), R = buf.getChannelData(1);
+        function str(o, s) { for (var i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); }
+        str(0, "RIFF"); v.setUint32(4, 36 + n * 4, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true); v.setUint32(24, buf.sampleRate, true); v.setUint32(28, buf.sampleRate * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 4, true);
+        for (var i = 0; i < n; i++) { v.setInt16(44 + i * 4, Math.max(-1, Math.min(1, L[i])) * 32767, true); v.setInt16(46 + i * 4, Math.max(-1, Math.min(1, R[i])) * 32767, true); }
+        return new Blob([ab], { type: "audio/wav" });
+      }
+      /* 全部の声を1つの組に並べると書き出しが遅いので、1小節ずつ作って足し、最後に圧縮とリミッタを一度だけ通す */
+      function render() {
+        var sr = 44100, total = sr * END, L = new Float32Array(total), R = new Float32Array(total), chain = Promise.resolve();
+        function part(from) {
+          var list = SCORE.filter(function (e) { return e.t >= from && e.t < from + BAR; }); if (!list.length) return null;
+          var o = new OfflineAudioContext(2, Math.ceil(sr * (BAR + 3.5)), sr), at = Math.round(from * sr);
+          schedule(o, o.destination, -at / sr, list);
+          return o.startRendering().then(function (b) { var l = b.getChannelData(0), r = b.getChannelData(1); for (var i = 0; i < l.length && at + i < total; i++) { L[at + i] += l[i]; R[at + i] += r[i]; } });
+        }
+        for (var f = 0; f < END; f += BAR) (function (from) { chain = chain.then(function () { return part(from); }); })(f);
+        return chain.then(function () {
+          var o = new OfflineAudioContext(2, total, sr), mix = o.createBuffer(2, total, sr); mix.getChannelData(0).set(L); mix.getChannelData(1).set(R);
+          var comp = o.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 6; comp.attack.value = 0.003; comp.release.value = 0.12;
+          var lim = o.createWaveShaper(), cur = new Float32Array(2049); for (var i = 0; i < 2049; i++) cur[i] = 0.82 * Math.tanh((i / 1024 - 1) * 1.5); lim.curve = cur;
+          var src = o.createBufferSource(); src.buffer = mix; src.connect(comp); comp.connect(lim); lim.connect(o.destination); src.start(0);
+          return o.startRendering();
+        });
+      }
+      $("kyokiWav").onclick = function () { msg("書き出し中…"); (made = made || render()).then(function (b) { var a = document.createElement("a"); a.href = URL.createObjectURL(wavBlob(b)); a.download = "kyoki-hayakuchi.wav"; a.click(); msg("WAV を書き出しました。"); }, function (err) { msg("書き出しに失敗しました: " + err.message); }); };
+      var openBtn = document.createElement("button"); openBtn.type = "button"; openBtn.id = "kyokiOpen"; openBtn.textContent = "狂気モード"; document.querySelector(".faceplate").appendChild(openBtn);
+      var opener = function () { var s = $("stopBtn"); if (s) s.click(); $("kyoki").hidden = false; document.body.style.overflow = "hidden"; draw(0.9); fontReady().then(function () { if (!ac && !$("kyoki").hidden) draw(0.9); }); $("kyokiPlay").focus(); };
+      function close() { stop(); $("kyoki").hidden = true; document.body.style.overflow = ""; openBtn.focus(); }
+      openBtn.onclick = opener; $("kyokiClose").onclick = close;
+      $("kyokiPlay").onclick = function () { play(false); }; $("kyokiRec").onclick = function () { play(true); };
+      window.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("kyoki").hidden) close(); });
+      document.addEventListener("visibilitychange", function () { if (document.hidden && ac) { stop(); msg("タブが隠れたので止めました。"); } });
+      window.__kyoki = { ready: fontReady, font: function (w, f) { KFONT = { w: w, f: f }; }, draw: draw, render: render, wav: wavBlob, play: play, stop: stop, END: END };
+    })();
+    </script>
+    <!-- KYOKI-END -->
   </body>
 </html>

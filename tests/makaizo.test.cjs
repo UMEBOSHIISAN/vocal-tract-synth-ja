@@ -1,0 +1,28 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
+const html=read('makaizo.html');
+const b=html.indexOf('/* CORE-BEGIN'),e=html.indexOf('/* CORE-END */');assert.ok(b>=0&&e>b);
+const c=vm.createContext({});vm.runInContext(html.slice(b,e),c);
+const plain=x=>JSON.parse(JSON.stringify(x));
+test('vowel anchors and reference length match the main simulator',()=>{
+ const main=read('index.html');
+ for(const [k,v] of Object.entries(plain(c.VOWELS)))assert.ok(main.includes(k+': ['+v.join(', ')+']'),k);
+ assert.ok(main.includes('refVTL: '+c.REF_VTL));
+});
+test('each vowel position on the pad gives back its own formants',()=>{
+ for(const [k,v] of Object.entries(plain(c.VOWELS))){const p=c.vowelToPad(k),f=c.padToFormants(p[0],p[1]);v.forEach((x,i)=>assert.ok(Math.abs(f[i]-x)<1,k+' F'+(i+1)+' '+f[i]));}
+});
+test('a longer tract lowers every resonance in proportion',()=>{
+ assert.deepEqual(plain(c.scaleToBody([500,1500,2500],31.6)),[250,750,1250]);
+});
+test('kana become a vowel line with rests, nasals and long marks',()=>{
+ assert.deepEqual(plain(c.kanaVowels('うめ すっン')),['u','e',null,'u',null,'n']);
+ assert.deepEqual(plain(c.kanaVowels('キョー')),['o','o']);
+ assert.deepEqual(plain(c.kanaVowels('abc')),[null,null,null]);
+});
+test('the leader is untouched and clones spread to both sides within range',()=>{
+ assert.deepEqual(plain(c.cloneProfile(0,1.5)),{vtl:1,cents:0,pan:0,vib:1});
+ for(let i=1;i<12;i++){const p=c.cloneProfile(i,1.5);assert.ok(p.vtl>0.7&&p.vtl<1.3&&Math.abs(p.pan)<=1&&p.vib>0);}
+ assert.ok(c.cloneProfile(1,1).pan<0&&c.cloneProfile(2,1).pan>0);
+});
