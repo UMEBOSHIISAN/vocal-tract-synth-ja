@@ -1678,7 +1678,7 @@
           var expDef = Object.assign({}, def, { notes: notes });
           return { key: key, def: expDef, morae: morae, gisByNote: gisByNote };
         }
-        var parsed = parseKana(def.lyrics, def.kyo ? Infinity : 120);
+        var parsed = parseKana(def.lyrics, def.kyo || def.imported ? Infinity : 120);
         var gisByNote = [], kyoByMora = [], cursor = 0;
         def.notes.forEach(function (n, ni) {
           if (n.rest) { gisByNote[ni] = []; return; }
@@ -5370,6 +5370,226 @@
           finally { ctx.restore(); Date.now = now; appMode = mode; Object.keys(keep).forEach(function (k) { V3[k] = keep[k]; }); }
         }
       };
+
+      /* MIDI-BEGIN：MIDI 書き出しと外部音源への出力。合成の中身は変えず、スコアを読むだけ */
+      /* MIDI-CORE-BEGIN */
+      /* 区切り列（秒）→ 音符。同じ字の子音と母音は1音にまとめ、字か音名が変わると次の音にする。
+         ch0=旋律、ch1=倍音（倍音唱法の曲で、F2 が乗る倍音の音高） */
+      function midiNotes(segs, kana, overtone) {
+        var out = [], t = 0, cur = null, oc = null;
+        function hz2m(f) { return Math.max(0, Math.min(127, Math.round(69 + 12 * Math.log(f / 440) / Math.LN2))); }
+        function close(n) { if (n) { n.d = t - n.t; if (n.d > 0.005) out.push(n); } }
+        segs.forEach(function (s) {
+          if (s.type === "pause" || s.mora < 0) { close(cur); close(oc); cur = oc = null; t += s.dur; return; }
+          var key = s.mora + "|" + (s.noteName || "");
+          if (!cur || cur.key !== key) { close(cur); close(oc); oc = null; cur = { key: key, ch: 0, t: t, note: hz2m(s.noteFreq || s.f0b), vel: 96, text: kana(s.mora), f: s.f }; }
+          if (s.type === "vowel") {
+            cur.note = hz2m(s.noteFreq || s.f0b); cur.f = s.f;
+            if (overtone && s.f) {
+              var f0 = s.noteFreq || s.f0b, n = hz2m(f0 * Math.max(1, Math.round(s.f[1] / f0)));
+              if (!oc || oc.note !== n) { close(oc); oc = { ch: 1, t: t, note: n, vel: 72 }; }
+            }
+          }
+          t += s.dur;
+        });
+        close(cur); close(oc);
+        return out;
+      }
+      /* 音符 → [秒, 状態, データ1, データ2]。CC71=F1、CC74=F2（口の開きと舌の位置を外の音源へ） */
+      function midiEvents(notes) {
+        var ev = [];
+        function cc(v, lo, hi) { return Math.max(0, Math.min(127, Math.round((v - lo) / (hi - lo) * 127))); }
+        notes.forEach(function (n) {
+          if (n.ch === 0 && n.f) { ev.push([n.t, 0xb0, 71, cc(n.f[0], 200, 1000)]); ev.push([n.t, 0xb0, 74, cc(n.f[1], 600, 2800)]); }
+          ev.push([n.t, 0x90 | n.ch, n.note, n.vel]);
+          ev.push([n.t + n.d, 0x80 | n.ch, n.note, 0]);
+        });
+        function rank(e) { var k = e[1] & 0xf0; return k === 0x80 ? 0 : k === 0xb0 ? 1 : 2; }
+        return ev.sort(function (a, b) { return Math.abs(a[0] - b[0]) > 1e-6 ? a[0] - b[0] : rank(a) - rank(b); });
+      }
+      /* 標準 MIDI ファイル（format 0・480tick）。字は歌詞メタイベント（UTF-8） */
+      function midiFile(notes, bpm) {
+        var TPQ = 480, all = midiEvents(notes).map(function (e) { return { t: e[0], o: 1, b: e.slice(1) }; });
+        var enc = new TextEncoder();
+        function vlq(v) { var a = [v & 127]; while ((v >>= 7)) a.unshift((v & 127) | 128); return a; }
+        notes.forEach(function (n) { if (n.text) { var x = Array.from(enc.encode(n.text)); all.push({ t: n.t, o: 0, b: [0xff, 0x05].concat(vlq(x.length), x) }); } });
+        all.sort(function (a, b) { return Math.abs(a.t - b.t) > 1e-6 ? a.t - b.t : a.o - b.o; });
+        var us = Math.round(60e6 / bpm), body = [0, 0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255], last = 0;
+        all.forEach(function (e) { var tick = Math.round(e.t * 1e6 / us * TPQ); body = body.concat(vlq(tick - last), e.b); last = tick; });
+        body.push(0, 0xff, 0x2f, 0);
+        var n = body.length;
+        return new Uint8Array([77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, TPQ >> 8, TPQ & 255, 77, 84, 114, 107, (n >>> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255].concat(body));
+      }
+      /* 標準 MIDI ファイルを読む（format 0/1、テンポ変化、ランニングステータス）。時刻は秒にして返す */
+      function midiParse(bytes) {
+        var d = bytes, p = 0;
+        function bad() { throw new Error("MIDI ファイルとして読めません"); }
+        function u(n) { if (p + n > d.length) bad(); var v = 0; while (n--) v = v * 256 + d[p++]; return v; }
+        function vlq() { var v = 0, c; do { c = u(1); v = v * 128 + (c & 127); } while (c & 128); return v; }
+        if (u(4) !== 0x4d546864) bad();
+        var hl = u(4); u(2); var ntr = u(2), div = u(2); p += hl - 6;
+        var notes = [], tempos = [[0, 500000]], lyrics = [];
+        for (var tr = 0; tr < ntr && p + 8 <= d.length; tr++) {
+          var id = u(4), len = u(4), end = Math.min(d.length, p + len);
+          if (id !== 0x4d54726b) { p = end; tr--; continue; }
+          var tick = 0, run = 0, open = {};
+          while (p < end) {
+            tick += vlq();
+            var s = d[p];
+            if (s === 0xff) { p++; var type = u(1), n = vlq(), body = d.slice(p, p + n); p += n;
+              if (type === 0x51 && n === 3) tempos.push([tick, body[0] * 65536 + body[1] * 256 + body[2]]);
+              if (type === 5) lyrics.push([tick, body]);
+              continue; }
+            if (s === 0xf0 || s === 0xf7) { p++; var sx = vlq(); p += sx; continue; }
+            if (s & 128) { run = s; p++; } else if (!run) bad();
+            var k = run & 0xf0, ch = run & 15, a = u(1), b = k === 0xc0 || k === 0xd0 ? 0 : u(1), key = ch + ":" + a;
+            if (k === 0x90 && b) { (open[key] = open[key] || []).push(tick); }
+            else if (k === 0x80 || k === 0x90) { if (open[key] && open[key].length) { var on = open[key].shift(); if (tick > on) notes.push({ part: tr + ":" + ch, track: tr, ch: ch, note: a, on: on, off: tick }); } }
+          }
+          p = end;
+        }
+        tempos.sort(function (x, y) { return x[0] - y[0]; });
+        function sec(t) {
+          if (div & 0x8000) return t / ((256 - (div >> 8)) * (div & 255));
+          var s = 0, last = 0, us = 500000;
+          for (var i = 0; i < tempos.length && tempos[i][0] < t; i++) { s += (tempos[i][0] - last) * us / div / 1e6; last = tempos[i][0]; us = tempos[i][1]; }
+          return s + (t - last) * us / div / 1e6;
+        }
+        notes.forEach(function (n) { n.t = sec(n.on); n.d = sec(n.off) - n.t; });
+        return { notes: notes, lyrics: lyrics.map(function (l) { return { t: sec(l[0]), bytes: l[1] }; }) };
+      }
+      /* 旋律に使うパート一覧（打楽器の ch10 は除く・音の多い順） */
+      function midiParts(m) {
+        var by = {};
+        m.notes.forEach(function (n) { if (n.ch !== 9) (by[n.part] = by[n.part] || []).push(n); });
+        return Object.keys(by).map(function (k) { return { id: k, track: by[k][0].track, ch: by[k][0].ch, count: by[k].length }; }).sort(function (a, b) { return b.count - a.count; });
+      }
+      /* 1声にする：同時に始まる音は高い方、次の音が始まれば前の音は切る */
+      function midiMelody(m, part) {
+        var list = m.notes.filter(function (n) { return n.part === part; }).sort(function (a, b) { return a.t - b.t || b.note - a.note; }), out = [];
+        list.forEach(function (n) {
+          var last = out[out.length - 1];
+          if (last && n.t - last.t < 0.03) return;
+          if (last && last.t + last.d > n.t) last.d = n.t - last.t;
+          out.push({ t: n.t, d: n.d, note: n.note });
+        });
+        return out;
+      }
+      /* 声に合う高さへ、オクターブ単位で寄せる量（半音） */
+      function midiOctave(mel) {
+        var s = mel.map(function (n) { return n.note; }).sort(function (a, b) { return a - b; }), mid = s[s.length >> 1], k = 0;
+        while (mid + k < 50) k += 12;
+        while (mid + k > 69) k -= 12;
+        return k;
+      }
+      /* 旋律と字（1音に1つ）→ 曲の notes。すき間は休み。長すぎる曲は先頭だけ */
+      function midiSongNotes(mel, words, shift) {
+        var out = [], at = mel.length ? mel[0].t : 0, start = at, used = 0;
+        for (var i = 0; i < mel.length && i < 800 && mel[i].t - start < 300; i++) {
+          var n = mel[i];
+          if (n.t - at > 0.04) out.push({ rest: Math.min(4, n.t - at) });
+          out.push({ t: words[i], m: Math.max(24, Math.min(96, n.note + shift)), b: Math.max(0.06, n.d + (n.t - at > 0.04 ? 0 : Math.max(0, n.t - at))) });
+          at = n.t + n.d; used++;
+        }
+        return { notes: out, used: used };
+      }
+      /* MIDI-CORE-END */
+      (function () {
+        var row = document.querySelector(".transport"), save = document.createElement("button"), conn = document.createElement("button"), sel = document.createElement("select"), note = document.createElement("span");
+        save.id = "midiSaveBtn"; conn.id = "midiOutBtn"; save.type = conn.type = "button"; save.className = conn.className = "wav-btn";
+        save.textContent = "MIDI 書き出し"; conn.textContent = "MIDI 出力をつなぐ"; sel.id = "midiOutSel"; sel.hidden = true; sel.setAttribute("aria-label", "MIDI の出力先");
+        note.className = "parse-note"; note.id = "midiNote"; note.setAttribute("role", "status");
+        var anchor = document.getElementById("wavBatchBtn"); [save, conn, sel, note].forEach(function (x) { row.insertBefore(x, anchor); });
+        var access = null, timer = null, sounding = null;
+        function port() { return access && sel.value ? access.outputs.get(sel.value) : null; }
+        function silence() {
+          if (timer !== null) { clearInterval(timer); timer = null; }
+          if (sounding) { var o = sounding; sounding = null; [0, 1].forEach(function (c) { o.send([0xb0 | c, 123, 0]); }); }
+        }
+        function send() {
+          silence();
+          var o = port(); if (!o || !anim || !playing) return;
+          var song = anim.song, morae = song ? song.morae : SEQ;
+          var ev = midiEvents(midiNotes(anim.segs, function (i) { return morae[i] ? morae[i].kana : ""; }, !!(song && song.def.overtone)));
+          var base = performance.now() + (anim.startCtx - AC.currentTime) * 1000, i = 0;
+          sounding = o;
+          /* 先の分を少しずつ送る（止めたときに残りが鳴り続けないように） */
+          function pump() { var lim = performance.now() + 120; while (i < ev.length && base + ev[i][0] * 1000 < lim) { o.send(ev[i].slice(1), base + ev[i][0] * 1000); i++; } if (i >= ev.length) { clearInterval(timer); timer = null; } }
+          timer = setInterval(pump, 30); pump();
+        }
+        var play0 = startPlayback, stop0 = stop;
+        startPlayback = function () { silence(); var r = play0.apply(this, arguments); if (playing) send(); return r; };
+        stop = function () { silence(); return stop0.apply(this, arguments); };
+        document.getElementById("stopBtn").addEventListener("click", silence);
+        window.addEventListener("pagehide", silence);
+        /* 読み込み：.mid の旋律を声道に歌わせる */
+        var open = document.createElement("button"), file = document.createElement("input"), part = document.createElement("select"), words = document.createElement("input"), loaded = null, fname = "";
+        open.type = "button"; open.id = "midiOpenBtn"; open.className = "wav-btn"; open.textContent = "MIDI を読み込んで歌わせる";
+        file.type = "file"; file.id = "midiFileIn"; file.accept = ".mid,.midi,audio/midi"; file.hidden = true;
+        part.id = "midiPartSel"; part.hidden = true; part.setAttribute("aria-label", "歌わせるパート");
+        words.type = "text"; words.id = "midiWords"; words.placeholder = "歌詞（かな・空ならファイル内の字か「ら」）"; words.size = 30; words.setAttribute("aria-label", "MIDI に付ける歌詞");
+        [open, file, words, part].forEach(function (x) { row.insertBefore(x, note); });
+        function decode(b) { try { return new TextDecoder("utf-8", { fatal: true }).decode(b); } catch (e) { try { return new TextDecoder("shift_jis").decode(b); } catch (e2) { return ""; } } }
+        function kanaList(text) { return parseKana(text, Infinity).morae; }
+        function sing() {
+          var mel = midiMelody(loaded, part.value), own = kanaList(words.value), meta = loaded.lyrics.map(function (l) { return { t: l.t, k: decode(l.bytes) }; });
+          var vow = { a: "あ", i: "い", u: "う", e: "え", o: "お" }, prev = "a";
+          var list = mel.map(function (n, i) {
+            var m = null;
+            if (own.length) m = own[i % own.length];
+            else { var hit = meta.find(function (x) { return Math.abs(x.t - n.t) < 0.02; }); if (hit) m = kanaList("あ" + hit.k)[1] || null; }
+            if (!m) return "ら";
+            if (m.cons === "L") return vow[m.vowel] || vow[prev];
+            prev = m.vowel || prev; return m.kana;
+          });
+          var shift = midiOctave(mel), made = midiSongNotes(mel, list, shift);
+          SONGS.midi = { title: fname, file: "midi-song", beat: 1, imported: true, lyrics: list.slice(0, made.used).join(" "), notes: made.notes,
+            desc: "読み込んだ MIDI「" + fname + "」の1パートを1声にして歌います。" + (shift ? "声に合わせて" + (shift > 0 ? "上" : "下") + "へ" + Math.abs(shift / 12) + "オクターブ移しています。" : "") };
+          if (appMode !== "song") setMode("song");
+          setSong("midi");
+          note.textContent = fname + "：" + made.used + "音を読み込みました。▶ で歌います。" + (made.used < mel.length ? "（長いので先頭だけ）" : "");
+        }
+        open.addEventListener("click", function () { file.click(); });
+        file.addEventListener("change", function () {
+          var f = file.files[0]; if (!f) return;
+          if (f.size > 2e6) { note.textContent = "2MB より大きい MIDI は読み込みません。"; return; }
+          f.arrayBuffer().then(function (buf) {
+            var m = midiParse(new Uint8Array(buf)), parts = midiParts(m);
+            if (!parts.length) { note.textContent = "旋律にできる音がありません。"; return; }
+            loaded = m; fname = f.name; part.innerHTML = "";
+            parts.forEach(function (x) { var o = document.createElement("option"); o.value = x.id; o.textContent = "トラック" + (x.track + 1) + " ch" + (x.ch + 1) + "（" + x.count + "音）"; part.appendChild(o); });
+            part.hidden = parts.length < 2; sing();
+          }).catch(function (e) { note.textContent = String(e.message || e); });
+          file.value = "";
+        });
+        part.addEventListener("change", sing); words.addEventListener("change", function () { if (loaded) sing(); });
+        function list() {
+          var keep = sel.value; sel.innerHTML = "";
+          access.outputs.forEach(function (o) { var x = document.createElement("option"); x.value = o.id; x.textContent = o.name; sel.appendChild(x); });
+          if (keep && access.outputs.get(keep)) sel.value = keep;
+          sel.hidden = !sel.options.length;
+          note.textContent = sel.options.length ? "次の再生から MIDI も送ります（ch1=旋律、ch2=倍音）。" : "MIDI の出力先がありません（Mac は IAC ドライバを有効にします）。";
+        }
+        conn.addEventListener("click", function () {
+          if (!navigator.requestMIDIAccess) { note.textContent = "このブラウザは MIDI 出力に対応していません（Chrome で使えます）。"; return; }
+          navigator.requestMIDIAccess().then(function (a) { access = a; a.onstatechange = list; list(); }, function () { note.textContent = "MIDI の使用が許可されませんでした。"; });
+        });
+        sel.addEventListener("change", silence);
+        save.addEventListener("click", function () {
+          if (appMode === "manual") { note.textContent = "手動調音は書き出せません。"; return; }
+          var raw, song = null, name = "phrase", beat = 0.5;
+          if (appMode === "song") { if (!currentSong) setSong("furusato"); song = currentSong; raw = buildSongScore(song); name = song.def.file || song.key; beat = song.def.beat || 0.5; }
+          else { if (appMode === "free" && !applyFreeText()) return; raw = buildScore(phraseItems(), true); }
+          var segs = raw.map(function (s) { return Object.assign({}, s, { dur: s.dur / speed }); }), morae = song ? song.morae : SEQ;
+          var notes = midiNotes(segs, function (i) { return morae[i] ? morae[i].kana : ""; }, !!(song && song.def.overtone));
+          if (!notes.length) { note.textContent = "書き出す音がありません。"; return; }
+          var bpm = 60 / beat * speed; while (bpm > 240) bpm /= 2;
+          var url = URL.createObjectURL(new Blob([midiFile(notes, bpm)], { type: "audio/midi" })), a = document.createElement("a");
+          a.href = url; a.download = name + ".mid"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+          note.textContent = name + ".mid を書き出しました（" + notes.length + "音）。";
+        });
+      })();
+      /* MIDI-END */
 
       /* VIS-BEGIN — 画面の演出。出力の分析値を読むだけで、音のつなぎ方も値も変えない */
       (function () {
