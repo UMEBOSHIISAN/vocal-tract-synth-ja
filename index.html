@@ -5591,6 +5591,206 @@
       })();
       /* MIDI-END */
 
+      /* GOALIVE-BEGIN：お経ゴアトランス（演奏モード）。声は本体の合成器、ビートはこの中の合成音。本体の曲と値は変えない */
+      /* GOALIVE-CORE-BEGIN */
+      var GOA_BPM = 145;
+      /* 般若心経を拍にそろえる：1字の拍数はそのまま、息継ぎは1拍にする */
+      function goaNotes(notes) { return notes.map(function (n) { return n.rest ? { rest: 1 } : Object.assign({}, n); }); }
+      /* 16分音符1つ分に鳴らすもの。小節ごとに 導入 → 本編 → 抜き → 本編 */
+      function goaStep(i) {
+        var bar = Math.floor(i / 16), s = i % 16, part = bar < 4 ? "intro" : (bar - 4) % 24 >= 20 ? "break" : "full", out = [];
+        if (s % 4 === 0 && (part === "full" || (part === "intro" && bar >= 2))) out.push(["kick"]);
+        if (part === "full") {
+          if (s % 4) out.push(["bass", bar % 4 === 3 && s > 12 ? 32 : 31]);
+          if (s % 4 === 2) out.push(["hat"]);
+          if (s % 8 === 4) out.push(["clap"]);
+          if (bar >= 8) out.push(["acid", 43 + [0, 7, 12, 1, 4, 12, 7, 13, 0, 10, 8, 7, 4, 5, 1, 12][s]]);
+        }
+        if ([0, 3, 6, 8, 11, 14].indexOf(s) >= 0) out.push(["moku", [67, 72, 69, 74][Math.floor(s / 3) % 4]]);
+        if (part === "break") { var k = (bar - 4) % 24 - 20; if (s % (k < 1 ? 4 : k < 2 ? 2 : 1) === 0) out.push(["clap", 0.4 + k * 0.15]); }
+        if (s === 0 && bar % 8 === 4) out.push(["bell"]);
+        if (part === "break" && s === 0 && (bar - 4) % 24 === 20) out.push(["riser", 64]);
+        if (part === "break" && s === 8 && (bar - 4) % 24 === 23) out.push(["swell", 8]);
+        return { part: part, bar: bar, hits: out };
+      }
+      /* 小節ごとの演出：頭の数・見出し・万華鏡。4小節の導入のあと24小節で一巡 */
+      function goaScene(bar) {
+        if (bar < 4) return { heads: 0, title: bar < 2 ? "般若心経 ×" : "GOA TRANCE", kaleido: false, build: false, drop: false };
+        var c = (bar - 4) % 24, lap = Math.floor((bar - 4) / 24), title = "";
+        if (c < 2) title = lap ? "解脱ドロップ" : "倍音テクノ 起動"; else if (c >= 4 && c < 6) title = "声道、増殖。"; else if (c >= 12 && c < 14) title = "合掌 ガン上げ"; else if (c >= 20) title = "喉の中へ";
+        return { heads: c >= 20 ? 0 : lap ? (c < 12 ? 8 : 12) : c < 4 ? 3 : c < 8 ? 6 : c < 12 ? 8 : 12, title: title, kaleido: c >= 16 && c < 20, build: c >= 20, drop: c >= 12 && c < 20 };
+      }
+      /* GOALIVE-CORE-END */
+      (function () {
+        var open = document.createElement("button"); open.type = "button"; open.id = "goaBtn"; open.className = "wav-btn"; open.textContent = "お経ゴアトランス";
+        open.title = "全画面で般若心経をゴアトランスにします。大きな音と点滅があります。画面タップか Space で衝撃波、1〜3で演出切替、Esc で終了。";
+        document.getElementById("playBtn").parentNode.insertBefore(open, document.getElementById("wavBtn"));
+        var G = null;
+        function hz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+        function tone(type, f0, f1, t, dur, gain, filt) {
+          var o = AC.createOscillator(), g = AC.createGain(), out = g; o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.5);
+          g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          if (filt) { var f = AC.createBiquadFilter(); f.type = "lowpass"; f.Q.value = filt[2]; f.frequency.setValueAtTime(filt[0], t); f.frequency.exponentialRampToValueAtTime(filt[1], t + dur); o.connect(f); f.connect(g); } else o.connect(g);
+          out.connect(G.bus); if (type === "sawtooth" && filt && filt[2] > 6) out.connect(G.send); o.start(t); o.stop(t + dur + 0.02);
+        }
+        function hiss(t, dur, gain, freq) {
+          var x = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); x.buffer = G.noise; f.type = "highpass"; f.frequency.value = freq;
+          g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); x.connect(f); f.connect(g); g.connect(G.bus); x.start(t); x.stop(t + dur + 0.02);
+        }
+        /* 抜きの区間の上昇音と、頭へ吸い込む逆再生ふうの音（ビート側だけ） */
+        function sweep(t, dur, gain, f0, f1) {
+          var x = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); x.buffer = G.noise; x.loop = true; f.type = "bandpass"; f.Q.value = 2.5;
+          f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + dur - 0.02); g.gain.linearRampToValueAtTime(0, t + dur);
+          x.connect(f); f.connect(g); g.connect(G.bus); x.start(t); x.stop(t + dur + 0.02);
+        }
+        function hit(h, t, i) {
+          var k = h[0];
+          if (k === "kick") tone("sine", 160, 46, t, 0.32, 0.5);
+          else if (k === "bass") tone("sawtooth", hz(h[1]), hz(h[1]), t, 0.095, 0.17, [700, 120, 3]);
+          else if (k === "acid") { var open_ = (900 + 1900 * (0.5 - 0.5 * Math.cos(i / 128 * Math.PI))) * G.bright; tone("sawtooth", hz(h[1]), hz(h[1]), t, 0.1, 0.05, [open_ * 2, open_ * 0.4, 12]); }
+          else if (k === "moku") tone("sine", hz(h[1]) * 1.6, hz(h[1]), t, 0.09, 0.1);
+          else if (k === "hat") hiss(t, 0.09, 0.1, 7000);
+          else if (k === "clap") hiss(t, 0.14, 0.13 * (h[1] || 1), 1500);
+          else if (k === "riser") sweep(t, h[1] * 15 / GOA_BPM, 0.22, 300, 9000);
+          else if (k === "swell") sweep(t, h[1] * 15 / GOA_BPM, 0.3, 6000, 1200);
+          else if (k === "bell") { tone("sine", 784, 784, t, 2.5, 0.07); tone("sine", 2164, 2164, t, 1.4, 0.03); }
+        }
+        function end(keep) {
+          if (!G) return; var g = G; G = null; clearInterval(g.timer); cancelAnimationFrame(g.raf);
+          g.bus.gain.setTargetAtTime(0, AC.currentTime, 0.03); setTimeout(function () { [g.bus, g.send, g.delay, g.back, g.comp, g.an].forEach(function (n) { n.disconnect(); }); if (g.voice) try { g.voice.disconnect(g.an); } catch (e) {} }, 300);
+          window.removeEventListener("keydown", g.key, true); g.box.remove(); if (!keep) stop();
+          if (currentSong === g.song) setSong(g.prev); /* 終わったら元の曲へ戻す */
+        }
+        function start() {
+          if (G) return;
+          var base = buildSongData("hannya"), def = Object.assign({}, SONGS.hannya, { notes: goaNotes(SONGS.hannya.notes), beat: 60 / GOA_BPM, file: "okyo-goa" });
+          var prev = currentSong && currentSong.key !== "goa" ? currentSong.key : "hannya";
+          SONGS.goa = def;
+          if (appMode !== "song") setMode("song");
+          setSong("goa");
+          var song = currentSong, keepSpeed = speed; speed = 1; playSong(); speed = keepSpeed;
+          var box = document.createElement("div"), cv = document.createElement("canvas"), head = document.createElement("canvas"), x = document.createElement("button");
+          box.id = "goaBox"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "お経ゴアトランス");
+          box.style.cssText = "position:fixed;inset:0;z-index:9999;background:#05000d;display:flex;align-items:center;justify-content:center";
+          cv.width = 1080; cv.height = 1350; cv.style.cssText = "width:min(100vw,80vh);height:auto"; head.width = head.height = 700;
+          x.type = "button"; x.textContent = "■ 終了（Esc）"; x.className = "wav-btn"; x.style.cssText = "position:absolute;top:12px;right:12px"; x.onclick = function () { end(false); };
+          box.appendChild(cv); box.appendChild(x); document.body.appendChild(box); box.tabIndex = -1; box.focus(); /* Space が終了ボタンを押さないよう、枠に焦点を置く */
+          var bus = AC.createGain(), comp = AC.createDynamicsCompressor(); bus.gain.value = 0.55; comp.threshold.value = -14; comp.ratio.value = 6; bus.connect(comp); comp.connect(AC.destination);
+          var noise = AC.createBuffer(1, AC.sampleRate, AC.sampleRate), nd = noise.getChannelData(0); for (var j = 0; j < nd.length; j++) nd[j] = Math.random() * 2 - 1;
+          var B = 60 / GOA_BPM, send = AC.createGain(), delay = AC.createDelay(1), back = AC.createGain(); send.gain.value = 0.35; delay.delayTime.value = B * 0.75; back.gain.value = 0.38; send.connect(delay); delay.connect(back); back.connect(delay); delay.connect(bus);
+          var an = AC.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.7; comp.connect(an); /* 輪の表示用。声とビートを聞くだけで音は変えない */
+          var voice = N && N.output ? N.output : null; if (voice) voice.connect(an);
+          G = { bus: bus, comp: comp, send: send, delay: delay, back: back, an: an, voice: voice, noise: noise, box: box, step: 0, t0: null, born: performance.now(), song: song, prev: prev, bright: 1, fx: { kaleido: null, glitch: true, kanji: true }, shock: -9, skipped: 0, lite: false, ms: 16 };
+          G.key = function (e) {
+            if (e.key === "Escape") { e.stopPropagation(); end(false); return; }
+            if (e.key === "1") G.fx.kaleido = G.fx.kaleido === null ? true : G.fx.kaleido ? false : null;
+            else if (e.key === "2") G.fx.glitch = !G.fx.glitch; else if (e.key === "3") G.fx.kanji = !G.fx.kanji;
+            else if (e.key === " ") boom(); else return;
+            e.preventDefault(); e.stopPropagation();
+          };
+          function boom() { if (!G || AC.currentTime - G.shock < 0.4) return; G.shock = AC.currentTime; tone("sine", 120, 30, AC.currentTime, 0.9, 0.45); tone("sine", 784, 784, AC.currentTime, 1.6, 0.05); }
+          window.addEventListener("keydown", G.key, true);
+          cv.addEventListener("pointerdown", boom);
+          cv.addEventListener("pointermove", function (e) { var r = cv.getBoundingClientRect(); if (G && r.width) G.bright = 0.45 + 1.4 * Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); });
+          cv.style.touchAction = "none";
+          var calm = !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+          G.timer = setInterval(function () {
+            if (!G) return;
+            if (G.t0 === null) { if (playing && anim && anim.song === song) G.t0 = anim.startCtx + 0.05; else if (performance.now() - G.born > 8000) end(false); return; }
+            if (!playing || !anim || anim.song !== song) { end(true); return; }
+            while (G.t0 + G.step * B / 4 < AC.currentTime + 0.35) { var at = G.t0 + G.step * B / 4; if (at > AC.currentTime - 0.02) { var st = goaStep(G.step); st.hits.forEach(function (h) { hit(h, at, G.step); }); } else G.skipped++; G.step++; }
+          }, 30);
+          var c = cv.getContext("2d"), h = head.getContext("2d"), W = 1080, H = 1350, CX = 540, CY = 640;
+          function mk(w, hh) { var m = document.createElement("canvas"); m.width = w; m.height = hh; return m; }
+          var fb = mk(540, 675), old = mk(540, 675), f = fb.getContext("2d"), of = old.getContext("2d"), glow = mk(70, 70), gl = glow.getContext("2d"), shot = mk(W, H), sc = shot.getContext("2d");
+          var tints = [0, 1, 2, 3, 4, 5].map(function () { return mk(350, 350); }), bins = new Uint8Array(an.frequencyBinCount), last = 0;
+          function rnd(i) { var v = Math.sin(i * 127.1) * 43758.5453; return v - Math.floor(v); }
+          function pose(t) {
+            var T = window.__tract3d, acc = 0, segs = anim ? anim.segs : [];
+            for (var i = 0; i < segs.length; i++) { acc += segs[i].dur; if (acc > t) return { p: segs[i].pose, m: segs[i].mora }; }
+            return { p: T.pose("", "a"), m: -1 };
+          }
+          function words(str, px, py, size, fill, al) {
+            c.save(); c.globalCompositeOperation = "source-over"; c.globalAlpha = al; c.font = size + "px 'DotGothic16',sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+            var w = c.measureText(str).width; c.translate(px, py); if (w > 1000) c.scale(1000 / w, 1000 / w); c.lineJoin = "round"; c.lineWidth = size * 0.18; c.strokeStyle = "#08000f"; c.strokeText(str, 0, 0); c.fillStyle = fill; c.fillText(str, 0, 0); c.restore();
+          }
+          /* 奥へ流れるトンネル。前の絵を少し拡大して回し、残像にする（半分の解像度） */
+          function tunnel(spin, dt, st, sn, kick, hue) {
+            var k30 = calm ? 0 : dt * 30, power = st.part === "full" ? (sn.drop ? 1 : 0.7) : sn.build ? 0.5 : 0.35;
+            of.clearRect(0, 0, 540, 675); of.drawImage(fb, 0, 0);
+            f.globalCompositeOperation = "source-over"; f.globalAlpha = 1; f.fillStyle = "#05000d"; f.fillRect(0, 0, 540, 675);
+            if (k30) { f.save(); f.translate(270, 320); f.rotate((sn.drop ? 0.022 : 0.009) * Math.sin(spin * 0.7) * k30 + 0.006 * k30); var z = Math.pow(1.035 + 0.025 * power + 0.05 * kick, k30); f.scale(z, z); f.globalAlpha = Math.pow(sn.drop ? 0.8 : 0.72, k30); if (!G.lite) f.filter = "hue-rotate(" + (9 * k30).toFixed(1) + "deg)"; f.drawImage(old, -270, -320); f.restore(); }
+            f.save(); f.translate(270, 320); f.scale(0.5, 0.5); f.globalCompositeOperation = "lighter";
+            var travel = spin * (0.35 + power * 0.6);
+            for (var r = 0; r < 7; r++) { var d = (r / 7 + travel * 0.45) % 1, rad = 40 + Math.pow(d, 2.4) * 1050, n = [6, 8, 12, 3][Math.floor(st.bar / 2 + r) % 4]; f.beginPath();
+              for (var k = 0; k <= n * 2; k++) { var a = k / (n * 2) * 6.2832 + spin * (r % 2 ? 0.5 : -0.5), q = rad * (k % 2 ? 0.74 - 0.18 * kick : 1); if (k) f.lineTo(Math.cos(a) * q, Math.sin(a) * q); else f.moveTo(Math.cos(a) * q, Math.sin(a) * q); }
+              f.strokeStyle = "hsla(" + (hue + r * 51) % 360 + ",100%,60%," + (0.12 + 0.5 * d * power) + ")"; f.lineWidth = 1.5 + d * 7 * power; f.stroke(); }
+            for (var s = 0, ns = G.lite || calm ? 0 : 90; s < ns; s++) { var d2 = (rnd(s) + travel * (0.5 + rnd(s + 3))) % 1, a2 = rnd(s + 7) * 6.2832 + spin * 0.15, r1 = 30 + d2 * d2 * 1000, r2 = r1 * (1.03 + 0.12 * power * d2); f.strokeStyle = "hsla(" + Math.round(hue + 180 + s * 3) % 360 + ",100%,70%," + d2 * 0.7 * power + ")"; f.lineWidth = 1 + d2 * 3; f.beginPath(); f.moveTo(Math.cos(a2) * r1, Math.sin(a2) * r1); f.lineTo(Math.cos(a2) * r2, Math.sin(a2) * r2); f.stroke(); }
+            f.restore();
+          }
+          function backdrop(kal, spin) {
+            c.globalCompositeOperation = "source-over"; c.globalAlpha = 1;
+            if (!kal) { c.drawImage(fb, 0, 0, W, H); return; }
+            c.fillStyle = "#05000d"; c.fillRect(0, 0, W, H);
+            for (var i = 0; i < 8; i++) { c.save(); c.translate(CX, CY); c.rotate(i * 0.7854 + spin * 0.12); if (i % 2) c.scale(1, -1); c.beginPath(); c.moveTo(0, 0); c.arc(0, 0, 1000, -0.395, 0.395); c.closePath(); c.clip(); c.rotate(-0.5 - spin * 0.05); c.drawImage(fb, -CX + 90, -CY, W, H); c.restore(); }
+          }
+          function draw(stamp) {
+            if (!G) return; G.raf = requestAnimationFrame(draw);
+            var dt = last ? Math.min(0.1, (stamp - last) / 1000) : 1 / 60; if (last) G.ms = G.ms * 0.95 + Math.min(100, stamp - last) * 0.05; last = stamp || 0;
+            if (!G.lite && G.t0 !== null && G.ms > 30 && AC.currentTime - G.t0 > 3) { G.lite = true; cv.width = W / 2; cv.height = H / 2; } /* 重い端末では飾りと解像度を落とす */
+            c.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+            var t = G.t0 === null ? 0 : Math.max(0, AC.currentTime - G.t0), bt = t / B, st = goaStep(Math.max(0, Math.floor(bt * 4))), sn = goaScene(st.bar), full = st.part === "full";
+            var kick = full && !calm ? Math.exp(-(bt % 1) * 6) : 0, spin = calm ? 0 : t, hue = calm ? 0 : (t * 37 + (sn.drop ? Math.floor(bt / 4) * 47 : 0)) % 360;
+            var bp = sn.build ? Math.min(1, (bt / 4 - st.bar + (st.bar - 4) % 24 - 20) / 4) : 0, kal = !calm && (G.fx.kaleido === null ? sn.kaleido : G.fx.kaleido);
+            tunnel(spin, dt, st, sn, kick, hue); backdrop(kal, spin);
+            var v = c.createRadialGradient(CX, CY, 60, CX, CY, 520); v.addColorStop(0, "rgba(3,0,10,.72)"); v.addColorStop(1, "rgba(3,0,10,0)"); c.fillStyle = v; c.fillRect(0, 0, W, H);
+            var now = pose(t), kyo = song.def.kyo || [];
+            if (G.fx.kanji && !calm && now.m > 0) for (var q = Math.max(0, now.m - (G.lite ? 6 : 13)); q < now.m; q++) { if (!kyo[q]) continue; var age = (now.m - q) * B + (bt % 1) * B, aa = q * 0.62 + t * 0.5, rr = 190 + age * 100; words(kyo[q].k, CX + Math.cos(aa) * rr, CY + Math.sin(aa) * rr, 34 + age * 20, "hsl(" + Math.round(hue + q * 23) % 360 + ",100%,72%)", Math.max(0, 0.85 - age * 0.15)); }
+            if (window.__tract3d) {
+              var T = window.__tract3d, paint = function (vp, trail) { h.clearRect(0, 0, 700, 700); T.draw(h, vp, now.p, true, t * 1000, trail || []); };
+              var put = function (src, px, py, size, rot, al) { c.save(); c.translate(px, py); c.rotate(rot); c.globalAlpha = al; c.globalCompositeOperation = "lighter"; c.drawImage(src, -size / 2, -size / 2, size, size); c.restore(); };
+              if (sn.heads) {
+                var count = G.lite ? Math.min(6, sn.heads) : sn.heads;
+                paint({ cx: 350, cy: 350, zoom: 1.05, yaw: 0.2 + Math.sin(spin * 1.7) * 0.25, pitch: 0.1, lw: 3, lod: true });
+                tints.forEach(function (tc, i) { var g2 = tc.getContext("2d"); g2.globalCompositeOperation = "copy"; g2.drawImage(head, 0, 0, 350, 350); g2.globalCompositeOperation = "source-atop"; g2.fillStyle = "hsla(" + Math.round(hue + i * 60) % 360 + ",100%,60%,.6)"; g2.fillRect(0, 0, 350, 350); });
+                var dir = Math.floor(st.bar / 4) % 2 ? -1 : 1;
+                for (var m = 0; m < count; m++) { var am = m / count * 6.2832 + spin * (sn.drop ? 0.75 : 0.35) * dir, R = 395 * (1 + 0.07 * kick); put(tints[m % 6], CX + Math.cos(am) * R, CY + Math.sin(am) * R, count > 8 ? 270 : 350 - count * 8, am + 1.5708, 0.9); }
+                if (sn.drop && !G.lite) for (var m2 = 0; m2 < 6; m2++) { var a3 = -m2 / 6 * 6.2832 - spin * 1.4; put(tints[(m2 + 3) % 6], CX + Math.cos(a3) * 230, CY + Math.sin(a3) * 230, 170, a3 - 1.5708, 0.55); }
+              }
+              var yaw = calm ? 0.4 : sn.build ? t * (1 + 4 * bp) : st.bar < 4 ? 1.5708 - Math.min(1.5, t * 0.28) : sn.drop ? t * 2.1 : 0.9 + Math.sin(t * 1.7) * 0.7;
+              paint({ cx: 350, cy: 350, zoom: sn.build ? 1.1 + bp * 0.9 : 1.2, yaw: yaw, pitch: sn.build && !calm ? 0.25 * Math.sin(t * 2) : 0.12, lw: 2.8, chest: sn.build && bp < 0.5 }, G.lite || calm ? [] : [pose(t - 0.2).p, pose(t - 0.13).p, pose(t - 0.07).p]);
+              var hs = (sn.build ? 880 + 220 * (calm ? 0 : bp) : st.bar < 4 ? 820 : sn.drop ? 600 : 560) * (1 + 0.12 * kick);
+              put(head, CX, CY + 10, hs, 0, 1);
+              if (!G.lite && !calm) { gl.clearRect(0, 0, 70, 70); gl.drawImage(head, 0, 0, 70, 70); put(glow, CX, CY + 10, hs * 1.04, 0, 0.45 + 0.35 * kick); }
+            }
+            /* 実際に鳴っている音の輪 */
+            an.getByteFrequencyData(bins); c.save(); c.translate(CX, CY); c.globalCompositeOperation = "lighter"; c.lineWidth = 7;
+            for (var j = 0; j < 128; j++) { var bi = j < 64 ? j : 127 - j, val = bins[2 + Math.floor(Math.pow(bi / 63, 1.7) * 220)] / 255, ang = j / 128 * 6.2832 - 1.5708; c.strokeStyle = "hsl(" + Math.round(hue + j * 3) % 360 + ",100%,62%)"; c.beginPath(); c.moveTo(Math.cos(ang) * 505, Math.sin(ang) * 505); c.lineTo(Math.cos(ang) * (507 + val * val * 120), Math.sin(ang) * (507 + val * val * 120)); c.stroke(); }
+            var u = AC.currentTime - G.shock; if (u < 0.9) { c.strokeStyle = "rgba(255,225,77," + (1 - u / 0.9) + ")"; c.lineWidth = 40 * (1 - u / 0.9) + 2; for (var w = 0; w < 3; w++) { c.beginPath(); c.arc(0, 0, Math.max(1, u * 1300 - w * 90), 0, 6.2832); c.stroke(); } }
+            c.restore();
+            /* 小節の頭だけ画面を横にずらす */
+            if (G.fx.glitch && !calm && !G.lite && (sn.drop && st.bar % 2 === 0 && bt % 4 < 0.5 || u < 0.25)) { sc.clearRect(0, 0, W, H); sc.drawImage(cv, 0, 0); for (var g = 0; g < 12; g++) { var seed = Math.floor(t * 14) * 13 + g, y = Math.floor(rnd(seed) * 1100), hh = 12 + Math.floor(rnd(seed + 1) * 60); c.drawImage(shot, 0, y, W, hh, (rnd(seed + 2) - 0.5) * 130, y, W, hh); } }
+            var info = now.m >= 0 ? kyo[now.m] : null;
+            if (info) {
+              var from = now.m; while (from > 0 && kyo[from - 1].ph === info.ph) from--;
+              var line = []; for (var n = from; n < kyo.length && kyo[n].ph === info.ph; n++) line.push(kyo[n].k);
+              var sz = Math.min(80, 960 / line.length), x0 = CX - sz * (line.length - 1) / 2;
+              c.globalCompositeOperation = "source-over"; c.fillStyle = "rgba(4,0,12,.75)"; c.fillRect(0, 1180, W, 170);
+              words(info.r, CX, 1215, 36, "#7ffbea", 1);
+              line.forEach(function (ch, li) { words(ch, x0 + li * sz, 1283, sz * (from + li === now.m ? 1.12 : 0.95), from + li === now.m ? "#ffe14d" : "#fff", 1); });
+            }
+            if (sn.title && G.t0 !== null) words(sn.title, CX, 115, sn.title === "GOA TRANCE" ? 124 : 92, sn.title === "GOA TRANCE" ? "#ff4fd8" : "#ffe14d", 1);
+            words("画面タップ/Space＝衝撃波　1 万華鏡　2 グリッチ　3 経文の嵐　左右で音の明るさ", CX, 1163, 24, "#cbb8e8", t < 12 ? 0.9 : 0);
+            /* 全面の光は区切りの頭で一度だけ */
+            if (!calm && st.bar >= 4 && (st.bar - 4) % 4 === 0 && ((st.bar - 4) % 24 === 0 || (st.bar - 4) % 24 === 12)) { var fl = bt * B - st.bar * 4 * B; if (fl >= 0 && fl < 0.18) { c.globalCompositeOperation = "source-over"; c.fillStyle = "rgba(255,235,255," + 0.5 * (1 - fl / 0.18) + ")"; c.fillRect(0, 0, W, H); } }
+          }
+          draw(0);
+        }
+        open.addEventListener("click", start);
+        window.addEventListener("pagehide", function () { end(false); });
+      })();
+      /* GOALIVE-END */
+
       /* VIS-BEGIN — 画面の演出。出力の分析値を読むだけで、音のつなぎ方も値も変えない */
       (function () {
         var bg = document.createElement("canvas"); bg.id = "visBg"; bg.setAttribute("aria-hidden", "true");
