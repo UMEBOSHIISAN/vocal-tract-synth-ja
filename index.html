@@ -355,6 +355,27 @@
   </head>
   <body>
     <main class="stage">
+<style>
+#hall108{background:#060f19;color:#e8f4ef;border:1px solid #30444c;border-radius:20px;overflow:hidden;margin-bottom:22px;font:14px system-ui}
+#hall108 canvas{display:block;width:100%;height:auto}
+#hall108 footer,#hall108 .desk{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:14px 20px}
+#hall108 .desk{border-top:1px solid #20333e;background:#0b1823}
+#hall108 label{flex:1;min-width:126px;font-size:13px;color:#ccdeda}
+#hall108 input{display:block;width:100%;accent-color:#edc27e;margin:10px 0}
+#hall108 output{float:right;color:#edc27e}
+#hall108 button,#hall108 a{border:1px solid #39505a;background:#102532;color:#b8efe7;border-radius:30px;padding:10px 17px;cursor:pointer;font:inherit;text-decoration:none}
+#hall108 #sing108{color:#102129;background:#ffda98;font-weight:bold}
+#hall108 small{color:#98b6bf;flex:1;min-width:134px}
+#hall108 progress{width:100%;height:4px;display:block;accent-color:#f2c37d}
+</style>
+<section id="hall108" aria-label="声の曼荼羅 108人の演奏">
+<canvas id="sky108" width="1280" height="720" aria-label="声道と合唱の立体イメージ"></canvas>
+<progress id="time108" max="45" value="0"></progress>
+<footer><button id="sing108">▶  演奏する</button><button id="halt108">■ 停止</button><button id="save108">WAV 保存</button><small id="msg108" role="status">45秒 ・ 独唱から百八人へ</small><a href="#tab-pressure">声道ラボ ↓</a></footer>
+<div class="desk"></div>
+<footer><small>つまみの変更で停止し、次の演奏と保存に反映します。声道と共鳴の図は演出です。</small><button id="reset108">初期設定</button></footer>
+</section>
+
       <section class="device" aria-label="声道シミュレータ">
         <div class="faceplate">
           <span class="vt">VOCAL TRACT</span>
@@ -6287,5 +6308,509 @@
     })();
     </script>
     <!-- KYOKI-END -->
-  </body>
+  <script id="mandala-score">
+const MandalaScore = (() => {
+  const tau=2*Math.PI, sin=Math.sin, size=2048, wave=Float32Array.from({length:size},(_,i)=>sin(tau*i/size));
+  function smooth(x) { x=Math.min(1,Math.max(0,x)); return x*x*(3-2*x); }
+  const entries=[0,15,20,25,31], sizes=[1,3,12,36,108];
+  function score(t,o={}) {
+    const count=Math.min(o.limit||108,sizes[entries.filter(s=>s<=t).length-1]);
+    const notes=[6,6,8,9,10,12,9,8,6,8,9,12,10,9,8,6,8,10,12,15,16,12,8,6];
+    const beat=t/1.875, k=Math.min(23,Math.floor(beat));
+    const harmonic=o.note||notes[Math.max(0,k-1)]+(notes[k]-notes[Math.max(0,k-1)])*smooth((beat-k)*4);
+    return {count,harmonic,vowel:o.vowel??(.5-.46*Math.cos(tau*t/7.5)),
+      energy:smooth(t/.65)*smooth((44-t)/4), focus:(o.mix??1)*(.04+.96*smooth((t-3)/3))};
+  }
+  function voices() {
+    return Array.from({length:108},(_,i)=>{
+      const group=sizes.findIndex(n=>i<n), pan=i?sin(i*2.4)*.94:0;
+      return {start:entries[group]+(i?(i*.618%1)*.86:0),tune:2**((i?sin(i*49)*11+i*.01:0)/1200),
+        ratio:i===0?1:[1,1.5,.5,1,2,1.5,1.25,1][i%8],pan,phase:i*.37%1, color:1+.085*sin(i*31)};
+    });
+  }
+  // Sum glottal harmonics through broad vowel resonances. All widths and levels are artistic.
+  function table(f,formants,scale) {
+    const a=new Float32Array(size);
+    for(let h=1;h<=40;h++){
+      let amp=.24/h;
+      formants.forEach((center,j)=>{amp+=[1,.48,.23][j]*Math.exp(-.5*((h*f-center*scale)/[91,114,170][j])**2)/Math.sqrt(h);});
+      for(let i=0;i<size;i++) a[i]+=amp*wave[(i*h)&2047];
+    }
+    return a;
+  }
+  function* build(seconds,sr,o) {
+    const n=Math.round(seconds*sr), L=new Float32Array(n),R=new Float32Array(n), block=Math.round(sr*.025);
+    for(const [i,v] of voices().entries()){
+      if(i>=(o.limit||108)||v.start>=seconds)break;
+      const f=110*v.ratio*v.tune, scale=v.color*(o.tract??1);
+      const u=table(f,[350,830,2420],scale),a=table(f,[760,1250,2680],scale);
+      let phase=v.phase*size, vol=0, vowel=0, focus=0, note=6, seed=578+i;
+      const l=Math.sqrt(1-v.pan),r=Math.sqrt(1+v.pan);
+      for(let j=Math.floor(sr*v.start);j<n;j+=block){
+        const t=(j+block)/sr,s=score(t,o), age=t-v.start;
+        const breath=.74+.26*sin(tau*age/(5.1+i%7*.24)+i);
+        const level=.39*s.energy*smooth(age/.56)*breath/Math.sqrt(Math.min(o.limit||108,1+2*smooth((t-15)/1.5)+9*smooth((t-20)/1.5)+24*smooth((t-25)/1.5)+72*smooth((t-31)/1.5)));
+        const step=size*f/sr*(1+.0025*sin(29*t+i)+.002*sin(3*t+i)-.016*(1-smooth(age/.28)));
+        const dv=(level-vol)/block,dx=(s.vowel-vowel)/block,dh=(s.harmonic-note)/block,dm=(s.focus-focus)/block;
+        const end=Math.min(n,j+block);
+        for(let m=j;m<end;m++){
+          phase=(phase+step)%size;
+          const p=phase|0, h=note|0, frac=note-h;
+          const overtone=wave[(phase*h)&2047]*(1-frac)+wave[(phase*(h+1))&2047]*frac;
+          seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+          const x=vol*(u[p]+vowel*(a[p]-u[p])+.29*focus*overtone+.026*(seed/4294967296-.5));
+          L[m]+=l*x; R[m]+=r*x;
+          vol+=dv; vowel+=dx; note+=dh; focus+=dm;
+        }
+      }
+      if(i%4===0)yield i;
+    }
+    for(const [k,c] of [L,R].entries()){
+      for(const ms of [43,67,89,113]){
+        const delay=Math.round(sr*(ms+k*6)/1000),buf=new Float32Array(delay);
+        let low=0;
+        for(let j=0;j<n;j++){
+          const p=j%delay;
+          low+=.4*(buf[p]-low); buf[p]=c[j]+.76*low; c[j]+=(o.room??.17)*low;
+        }
+      }
+      for(let j=0;j<n;j++)c[j]=.9*Math.tanh(c[j]*1.45)*smooth((n-j)/(.35*sr));
+    }
+    return [L,R];
+  }
+  function render(...args){const g=build(...args);let x;do{x=g.next()}while(!x.done);return x.value;}
+  return {score,voices,build,render};
+})();
+</script>
+<!-- mandala-visual -->
+<script>
+/*
+ * Standalone 2D cinematic renderer for the 108-voice renewal.
+ * Intentionally has no text, assets, timers, or external dependencies.
+ * The caller owns animation and supplies `t` (seconds) and `state`.
+ */
+function drawMandala108(canvas, t, state) {
+  if (!canvas || typeof canvas.getContext !== "function") return;
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  state = state || {};
+  t = Number.isFinite(t) ? t : 0;
+  var W = canvas.width || 1280;
+  var H = canvas.height || 720;
+  var sx = W / 1280;
+  var sy = H / 720;
+  var TAU = Math.PI * 2;
+  var count = clamp(+state.count || 1, 1, 108);
+  var harmonic = clamp(+state.harmonic || 8, 4, 16);
+  var vowel = clamp(+state.vowel || 0, 0, 1);
+  var energy = clamp(+state.energy || 0, 0, 1);
+  var pulse = 0.5 + 0.5 * Math.sin(t * 2.05);
+  var breath = 0.5 + 0.5 * Math.sin(t * 0.56 + 0.8);
+  var spin = t * (0.025 + energy * 0.045);
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function lerp(a, b, u) { return a + (b - a) * u; }
+  function rgba(rgb, a) { return "rgba(" + rgb + "," + clamp(a, 0, 1).toFixed(3) + ")"; }
+  function hash(n) {
+    var x = Math.sin(n * 12.9898 + 78.233) * 43758.5453123;
+    return x - Math.floor(x);
+  }
+  function project(x, y, z) {
+    /* A cheap pinhole projection. Positive z is nearer the camera. */
+    var d = 1 / (1 - z * 0.00082);
+    return [640 + x * d, 366 + y * d, z, d];
+  }
+  function line(points, stroke, width, alpha) {
+    if (!points.length) return;
+    ctx.beginPath();
+    var p = project(points[0][0], points[0][1], points[0][2] || 0);
+    ctx.moveTo(p[0], p[1]);
+    for (var i = 1; i < points.length; i++) {
+      p = project(points[i][0], points[i][1], points[i][2] || 0);
+      ctx.lineTo(p[0], p[1]);
+    }
+    ctx.strokeStyle = rgba(stroke, alpha === undefined ? 1 : alpha);
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+  function closed(points, stroke, width, alpha) {
+    if (!points.length) return;
+    ctx.beginPath();
+    var p = project(points[0][0], points[0][1], points[0][2] || 0);
+    ctx.moveTo(p[0], p[1]);
+    for (var i = 1; i < points.length; i++) {
+      p = project(points[i][0], points[i][1], points[i][2] || 0);
+      ctx.lineTo(p[0], p[1]);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = rgba(stroke, alpha === undefined ? 1 : alpha);
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+  function dot(x, y, z, r, fill, alpha) {
+    var p = project(x, y, z);
+    ctx.fillStyle = rgba(fill, alpha === undefined ? 1 : alpha);
+    ctx.fillRect(p[0] - r * p[3] * 0.5, p[1] - r * p[3] * 0.5, r * p[3], r * p[3]);
+  }
+  function circle3(x, y, z, r, stroke, width, alpha, squash) {
+    var p = project(x, y, z);
+    ctx.beginPath();
+    ctx.ellipse(p[0], p[1], r * p[3], r * p[3] * (squash === undefined ? 1 : squash), 0, 0, TAU);
+    ctx.strokeStyle = rgba(stroke, alpha === undefined ? 1 : alpha);
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+  function glowDot(x, y, z, r, rgb, a) {
+    var p = project(x, y, z);
+    var rr = r * p[3];
+    var g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], rr * 4.5);
+    g.addColorStop(0, rgba(rgb, a));
+    g.addColorStop(0.18, rgba(rgb, a * 0.62));
+    g.addColorStop(1, rgba(rgb, 0));
+    ctx.fillStyle = g;
+    ctx.fillRect(p[0] - rr * 4.5, p[1] - rr * 4.5, rr * 9, rr * 9);
+    ctx.fillStyle = rgba(rgb, Math.min(1, a * 1.65));
+    ctx.fillRect(p[0] - rr * 0.45, p[1] - rr * 0.45, rr * 0.9, rr * 0.9);
+  }
+  function poly(points, fill, stroke, width, alpha) {
+    if (!points.length) return;
+    ctx.beginPath();
+    var p = project(points[0][0], points[0][1], points[0][2] || 0);
+    ctx.moveTo(p[0], p[1]);
+    for (var i = 1; i < points.length; i++) {
+      p = project(points[i][0], points[i][1], points[i][2] || 0);
+      ctx.lineTo(p[0], p[1]);
+    }
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = rgba(fill, alpha === undefined ? 1 : alpha); ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = rgba(stroke, alpha === undefined ? 1 : alpha); ctx.lineWidth = width || 1; ctx.stroke(); }
+  }
+  function ring(cx, cy, cz, radius, segments, rgb, width, alpha, phase, squash) {
+    var pts = [];
+    for (var i = 0; i <= segments; i++) {
+      var a = (i / segments) * TAU + (phase || 0);
+      pts.push([cx + radius * Math.cos(a), cy + radius * Math.sin(a) * (squash === undefined ? 1 : squash), cz]);
+    }
+    line(pts, rgb, width, alpha);
+  }
+
+  /* Midnight ink field with a soft turquoise horizon and gold heart. */
+  ctx.save();
+  ctx.setTransform(sx, 0, 0, sy, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  var bg = ctx.createLinearGradient(0, 0, 0, 720);
+  bg.addColorStop(0, "#01030d");
+  bg.addColorStop(0.45, "#03131d");
+  bg.addColorStop(1, "#010711");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1280, 720);
+  var horizon = ctx.createRadialGradient(640, 360, 12, 640, 360, 600);
+  horizon.addColorStop(0, rgba("20,93,96", 0.18 + energy * 0.11));
+  horizon.addColorStop(0.34, rgba("6,43,54", 0.16));
+  horizon.addColorStop(1, rgba("0,4,12", 0));
+  ctx.fillStyle = horizon;
+  ctx.fillRect(0, 0, 1280, 720);
+  ctx.globalCompositeOperation = "lighter";
+  for (var star = 0; star < 88; star++) {
+    var sx0 = hash(star * 5.1) * 1280;
+    var sy0 = 26 + hash(star * 8.7 + 3) * 650;
+    var twinkle = 0.16 + 0.26 * (0.5 + 0.5 * Math.sin(t * (0.4 + hash(star) * 1.8) + star));
+    dot((sx0 - 640) * 1.15, sy0 - 366, -290, 0.9 + hash(star + 9) * 1.4, star % 5 ? "116,213,215" : "255,211,136", twinkle);
+  }
+
+  /* The mandala plane: concentric 3D rings, petals, triangles, and a 108-step halo. */
+  var geomFade = 0.30 + 0.32 * energy + 0.06 * pulse;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  var gc = 0.18 * Math.sin(t * 0.22);
+  [236, 300, 382, 466].forEach(function (r, i) {
+    ring(0, 0, -150 + i * 32, r + 8 * Math.sin(t * 0.4 + i), 128, i % 2 ? "67,202,200" : "232,180,98", i === 3 ? 1.1 : 1.4, geomFade * (1 - i * 0.1), spin * (i % 2 ? -0.22 : 0.12));
+  });
+  for (var ray = 0; ray < 36; ray++) {
+    var ra = TAU * ray / 36 + spin * 0.12;
+    var inner = 180 + 14 * Math.sin(ray * 1.7 + t * 0.3);
+    var outer = 478 + 8 * Math.sin(ray * 2.1 - t * 0.2);
+    line([[inner * Math.cos(ra), inner * Math.sin(ra), -105], [outer * Math.cos(ra), outer * Math.sin(ra), -205]], ray % 3 ? "70,194,195" : "237,183,99", ray % 3 ? 0.65 : 1.05, geomFade * (ray % 4 ? 0.45 : 0.8));
+  }
+  for (var petal = 0; petal < 18; petal++) {
+    var pa = TAU * petal / 18 + spin * 0.18;
+    var pet = [];
+    for (var pu = 0; pu <= 22; pu++) {
+      var u = pu / 22;
+      var rr = 112 + 118 * Math.sin(Math.PI * u);
+      var aa = pa + (u - 0.5) * 0.48;
+      pet.push([rr * Math.cos(aa), rr * Math.sin(aa), -80 + 42 * Math.sin(Math.PI * u)]);
+    }
+    line(pet, petal % 2 ? "73,210,205" : "243,191,106", 1.0, geomFade * 0.75);
+  }
+  function starPolygon(radius, points, z, rgb, width, alpha, phase) {
+    var pts = [];
+    for (var i = 0; i <= points * 2; i++) {
+      var rr = i % 2 ? radius * 0.45 : radius;
+      var a = phase + TAU * i / (points * 2);
+      pts.push([rr * Math.cos(a), rr * Math.sin(a), z]);
+    }
+    line(pts, rgb, width, alpha);
+  }
+  starPolygon(208, harmonic, -42, "239,191,107", 1.35, geomFade * 0.88, -spin * 0.34);
+  starPolygon(326, 6, -184, "73,208,204", 1.05, geomFade * 0.65, spin * 0.18);
+  starPolygon(452, 12, -230, "216,171,101", 0.8, geomFade * 0.48, -spin * 0.14);
+
+  /* Singer seats are distributed over three orbital bands; all 108 are deterministic. */
+  var bands = [
+    { n: Math.min(count, 18), start: 0, radius: 248, z: 64, size: 7.0 },
+    { n: Math.min(Math.max(0, count - 18), 36), start: 18, radius: 354, z: -30, size: 5.9 },
+    { n: Math.min(Math.max(0, count - 54), 54), start: 54, radius: 462, z: -145, size: 4.8 }
+  ];
+  var singers = [];
+  bands.forEach(function (band, bi) {
+    for (var si = 0; si < band.n; si++) {
+      var idx = band.start + si;
+      var a = TAU * (si + 0.5 * (bi & 1)) / Math.max(1, band.n || 1) + spin * (bi === 1 ? -0.24 : 0.16) + bi * 0.29;
+      var wobble = 5 * Math.sin(t * (0.55 + hash(idx) * 0.35) + idx * 0.7);
+      var rr = band.radius + wobble + 8 * Math.sin(t * 0.25 + idx);
+      var z = band.z + 46 * Math.sin(a + spin) + 14 * Math.sin(t * 0.42 + idx * 0.9);
+      singers.push({ idx: idx, x: rr * Math.cos(a), y: rr * Math.sin(a) * 0.58, z: z, a: a, r: band.size * (0.88 + hash(idx + 40) * 0.25), bi: bi, depth: z });
+    }
+  });
+  singers.sort(function (a, b) { return a.depth - b.depth; });
+  ctx.globalCompositeOperation = "lighter";
+  singers.forEach(function (s) {
+    var turquoise = (s.idx + Math.round(vowel * 7)) % 3 !== 0;
+    var rgb = turquoise ? "79,215,211" : "244,191,104";
+    var q = 0.52 + 0.48 * (0.5 + 0.5 * Math.sin(t * (1.2 + s.idx * 0.009) + s.idx));
+    var a = (0.22 + energy * 0.58) * q * (s.bi === 2 ? 0.82 : 1);
+    var p = project(s.x, s.y, s.z);
+    var rr = s.r * p[3];
+    var halo = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], rr * 4.5);
+    halo.addColorStop(0, rgba(rgb, a * 0.72));
+    halo.addColorStop(0.2, rgba(rgb, a * 0.2));
+    halo.addColorStop(1, rgba(rgb, 0));
+    ctx.fillStyle = halo;
+    ctx.fillRect(p[0] - rr * 4.5, p[1] - rr * 4.5, rr * 9, rr * 9);
+    ctx.fillStyle = rgba(rgb, a * 1.4);
+    ctx.beginPath(); ctx.arc(p[0], p[1] - rr * 0.9, rr * 0.72, 0, TAU); ctx.fill();
+    /* Tiny robe, shoulder line, and a diamond star make each singer read as a person. */
+    var bob = 4 * Math.sin(t * 0.9 + s.idx * 0.31) * (0.5 + energy * 0.5);
+    line([[s.x - rr * 1.5, s.y + rr * 1.2 + bob, s.z], [s.x, s.y + rr * 0.4 + bob, s.z + 2], [s.x + rr * 1.5, s.y + rr * 1.2 + bob, s.z]], rgb, 0.65, a * 1.05);
+    line([[s.x - rr * 1.15, s.y + rr * 1.25 + bob, s.z], [s.x - rr * 0.4, s.y + rr * 3.1 + bob, s.z - 4], [s.x + rr * 0.4, s.y + rr * 3.1 + bob, s.z - 4], [s.x + rr * 1.15, s.y + rr * 1.25 + bob, s.z]], rgb, 0.6, a * 0.8);
+    if (s.idx % 9 === 0) {
+      var sparkle = 2.4 + 2.2 * energy;
+      line([[s.x - sparkle, s.y - rr * 0.9, s.z], [s.x + sparkle, s.y - rr * 0.9, s.z], [s.x, s.y - rr * 0.9 - sparkle, s.z], [s.x, s.y - rr * 0.9 + sparkle, s.z]], "255,226,152", 0.7, a * 0.9);
+    }
+  });
+
+  /* Main anatomical side-profile head: an ellipsoid wire shell and facial contour. */
+  ctx.globalCompositeOperation = "lighter";
+  var headGold = "242,197,120";
+  var headBlue = "92,211,211";
+  var shellAlpha = 0.28 + energy * 0.25;
+  var shellCx = -68, shellCy = -86, shellRx = 184, shellRy = 210, shellRz = 126;
+  for (var lat = -3; lat <= 3; lat++) {
+    var latY = shellCy + shellRy * (lat / 4.25);
+    var latScale = Math.sqrt(Math.max(0.08, 1 - Math.pow((lat / 4.25), 2)));
+    var latPts = [];
+    for (var lx = 0; lx <= 48; lx++) {
+      var la = TAU * lx / 48;
+      latPts.push([shellCx + shellRx * latScale * Math.cos(la), latY, shellRz * latScale * Math.sin(la)]);
+    }
+    line(latPts, lat === 0 ? headGold : headBlue, lat === 0 ? 1.3 : 0.75, shellAlpha * (lat === 0 ? 1.25 : 0.72));
+  }
+  for (var lon = 0; lon < 12; lon++) {
+    var lo = TAU * lon / 12;
+    var lonPts = [];
+    for (var ly = -24; ly <= 24; ly++) {
+      var lu = ly / 24;
+      var yz = Math.sqrt(Math.max(0.05, 1 - lu * lu));
+      lonPts.push([shellCx + shellRx * lu, shellCy + shellRy * lu, shellRz * yz * Math.sin(lo)]);
+    }
+    line(lonPts, lon % 3 === 0 ? headGold : headBlue, lon % 3 === 0 ? 0.9 : 0.6, shellAlpha * 0.72);
+  }
+  /* Anatomical profile is drawn on the near shell, facing right. */
+  var faceZ = 132;
+  var profile = [
+    [-214, 85], [-230, 18], [-227, -84], [-203, -166], [-150, -226], [-78, -255],
+    [-10, -240], [42, -207], [79, -163], [102, -123], [142, -105], [187, -84],
+    [214, -52], [192, -31], [154, -28], [194, -10], [182, 7], [129, 5],
+    [119, 42], [93, 78], [84, 140], [54, 216], [-3, 244], [-92, 240], [-155, 203]
+  ].map(function (p) { return [p[0], p[1], faceZ]; });
+  line(profile, headGold, 1.65, 0.86);
+  /* A second, offset contour makes the face read as a lit 3D wire volume. */
+  line(profile.map(function (p) { return [p[0] - 8, p[1] + 2, faceZ - 38]; }), headBlue, 0.75, 0.48);
+  for (var contour = 0; contour < profile.length - 1; contour += 2) {
+    line([profile[contour], [profile[contour][0] - 8, profile[contour][1] + 2, faceZ - 38]], headBlue, 0.55, 0.46);
+  }
+  /* Orbit lines across the skull and face landmarks. */
+  line([[-166, -177, 100], [-94, -199, 155], [-16, -171, 151], [54, -132, 141]], headBlue, 0.75, 0.55);
+  line([[-196, -12, 110], [-127, -42, 151], [-67, -10, 159], [18, 22, 148]], headBlue, 0.7, 0.52);
+  line([[-169, 113, 108], [-99, 80, 153], [-25, 90, 158], [65, 117, 141]], headBlue, 0.7, 0.48);
+  /* Eye socket, brow, ear, nasal cavity, and jaw hinge. */
+  circle3(-52, -112, 160, 33, headGold, 1.15, 0.78, 0.72);
+  line([[-88, -139, 160], [-55, -154, 165], [-18, -142, 160]], headGold, 1.3, 0.7);
+  line([[-20, -108, 163], [5, -90, 168], [-7, -77, 164], [-28, -87, 160]], headBlue, 0.9, 0.75);
+  circle3(-112, 20, 156, 55, headBlue, 1.05, 0.64, 0.78);
+  circle3(-112, 20, 160, 19, headGold, 0.85, 0.6, 1);
+  line([[-184, -146, 145], [-139, -121, 155], [-94, -102, 160], [-37, -99, 164], [6, -74, 164], [74, -57, 153], [139, -48, 141]], headBlue, 1.0, 0.58);
+  line([[-181, 111, 146], [-124, 151, 156], [-59, 174, 161], [14, 184, 149], [68, 164, 136]], headGold, 1.05, 0.62);
+  line([[-12, 92, 145], [26, 106, 138], [58, 128, 131]], headBlue, 0.8, 0.56);
+  /* Neck, shoulder, and vertebra rings. */
+  line([[-80, 197, 82], [-48, 290, 54], [24, 340, 14], [142, 362, -44]], headGold, 1.25, 0.65);
+  line([[-10, 214, 134], [10, 294, 112], [78, 348, 55], [180, 369, -22]], headBlue, 0.8, 0.5);
+  for (var vc = 0; vc < 6; vc++) {
+    var vy = 205 + vc * 27;
+    circle3(-20 + vc * 8, vy, 103 - vc * 9, 22 - vc * 1.2, headBlue, 0.65, 0.54, 0.48);
+  }
+
+  /* Moving throat/formant tract: a voiced tube from glottis through the mouth. */
+  var tongueLift = lerp(22, -14, vowel) + 12 * Math.sin(t * 0.75) * energy;
+  var tract = [
+    [30, 238, 160], [42, 201, 163], [46, 160, 163], [38, 120, 162], [36, 78, 160],
+    [50, 34, 158], [82, 5 + tongueLift * 0.25, 157], [122, -13 + tongueLift * 0.46, 154],
+    [162, -19 + tongueLift * 0.72, 151], [200, -21 + tongueLift, 147]
+  ];
+  var tractTop = [], tractBottom = [];
+  for (var ti = 0; ti < tract.length; ti++) {
+    var tp = tract[ti], prev = tract[Math.max(0, ti - 1)], next = tract[Math.min(tract.length - 1, ti + 1)];
+    var dx = next[0] - prev[0], dy = next[1] - prev[1], len = Math.hypot(dx, dy) || 1;
+    var nx = -dy / len, ny = dx / len;
+    var width = [31, 27, 24, 26, 29, 31, 29, 22, 18, 13][ti] + 3 * Math.sin(t * 1.3 + ti) * energy;
+    tractTop.push([tp[0] + nx * width, tp[1] + ny * width, tp[2] + 4]);
+    tractBottom.push([tp[0] - nx * width, tp[1] - ny * width, tp[2] - 4]);
+  }
+  line(tractTop, headBlue, 1.35, 0.92);
+  line(tractBottom, headGold, 1.1, 0.86);
+  line(tract, "232,247,183", 1.05, 0.72 + energy * 0.2);
+  for (var tr = 1; tr < tract.length - 1; tr++) {
+    line([tractTop[tr], tractBottom[tr]], tr % 2 ? headBlue : headGold, 0.75, 0.55);
+    circle3(tract[tr][0], tract[tr][1], tract[tr][2], 3.2 + energy * 2, tr % 2 ? "96,225,215" : "247,202,117", 0.7, 0.8);
+  }
+  /* Glottal folds, epiglottis, palate, and tongue. */
+  line([[15, 229, 166], [30, 236 + 8 * Math.sin(t * 8), 170], [47, 229, 166]], "255,204,121", 2.1, 0.85);
+  line([[17, 242, 166], [31, 247 - 8 * Math.sin(t * 8), 170], [49, 239, 166]], "79,221,211", 1.6, 0.82);
+  line([[38, 192, 172], [20, 164, 170], [19, 135, 169], [36, 120, 166]], headGold, 1.05, 0.68);
+  line([[44, 63, 167], [88, 39 + tongueLift * 0.12, 164], [136, 28 + tongueLift * 0.24, 158], [182, 19 + tongueLift * 0.36, 150]], headGold, 0.8, 0.66);
+  var tongue = [[28, 85, 169], [65, 62 + tongueLift * 0.24, 170], [111, 67 + tongueLift * 0.5, 165], [156, 48 + tongueLift * 0.75, 158], [196, 25 + tongueLift, 148]];
+  line(tongue, "238,170,112", 1.8, 0.72);
+  line([[28, 102, 166], [74, 94 + tongueLift * 0.26, 166], [124, 92 + tongueLift * 0.52, 162], [177, 58 + tongueLift * 0.82, 151]], "83,211,207", 0.85, 0.62);
+  /* Tracheal cartilages and breath particles. */
+  for (var ringi = 0; ringi < 8; ringi++) {
+    var ry = 246 + ringi * 17;
+    circle3(29 + ringi * 2.2, ry, 140, 24 - ringi * 0.8, ringi % 2 ? headBlue : headGold, 0.65, 0.48, 0.42);
+  }
+  ctx.globalCompositeOperation = "lighter";
+  for (var air = 0; air < 18; air++) {
+    var phase = (t * (0.34 + energy * 0.72) + air / 18) % 1;
+    var seg = phase * (tract.length - 1);
+    var ai = Math.min(tract.length - 2, Math.floor(seg));
+    var af = seg - ai;
+    var a0 = tract[ai], a1 = tract[ai + 1];
+    var ax = lerp(a0[0], a1[0], af), ay = lerp(a0[1], a1[1], af), az = lerp(a0[2], a1[2], af);
+    glowDot(ax, ay, az + 8, 2.0 + energy * 2.2, air % 3 ? "91,224,215" : "255,207,119", 0.24 + energy * 0.56);
+  }
+  /* Formant harmonics radiate from the tract as living rings. */
+  for (var fm = 0; fm < 5; fm++) {
+    var fphase = (t * (0.13 + energy * 0.17) + fm / 5) % 1;
+    var fr = 26 + fphase * (110 + harmonic * 2.5);
+    var fcx = 64 + fm * 18, fcy = 8 + tongueLift * 0.2 - fm * 3;
+    circle3(fcx, fcy, 126 - fm * 8, fr, fm % 2 ? "78,221,211" : "246,196,109", 0.75 + energy * 0.75, (1 - fphase) * (0.14 + energy * 0.52), 0.46);
+  }
+  /* Warm core light under the vocal tract. */
+  var core = project(42, 130, 158), cr = 62 + energy * 82;
+  var cg = ctx.createRadialGradient(core[0], core[1], 0, core[0], core[1], cr);
+  cg.addColorStop(0, rgba("255,216,135", 0.16 + energy * 0.3));
+  cg.addColorStop(0.38, rgba("64,215,208", 0.09 + energy * 0.12));
+  cg.addColorStop(1, rgba("5,31,38", 0));
+  ctx.fillStyle = cg;
+  ctx.fillRect(core[0] - cr, core[1] - cr, cr * 2, cr * 2);
+
+  /* Final vignette keeps the edges in ink while preserving the luminous center. */
+  ctx.globalCompositeOperation = "source-over";
+  var vignette = ctx.createRadialGradient(640, 360, 230, 640, 360, 700);
+  vignette.addColorStop(0, "rgba(0,0,0,0)");
+  vignette.addColorStop(0.7, "rgba(0,2,8,0.08)");
+  vignette.addColorStop(1, "rgba(0,1,5,0.66)");
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, 1280, 720);
+  ctx.restore();
+}
+
+</script>
+<script>
+(()=>{
+const by=id=>document.getElementById(id+'108'), cv=by('sky'), ctx=cv.getContext('2d'), hall=by('hall');
+const opts={}, controls=[];
+let ac,player,run=0,cache;
+function frame(t,preview=false){
+  const s=MandalaScore.score(t,opts);
+  drawMandala108(cv,t,s);
+  ctx.save();
+  const grad=ctx.createLinearGradient(0,0,0,720);
+  grad.addColorStop(0,'#020811b0');grad.addColorStop(.28,'transparent');grad.addColorStop(.72,'transparent');grad.addColorStop(1,'#020811ee');
+  ctx.fillStyle=grad;ctx.fillRect(0,0,1280,720);
+  function line(txt,x,y,size,color,align='left',font='sans-serif'){
+    ctx.textAlign=align;ctx.fillStyle=color;ctx.font='500 '+size+'px '+font;ctx.fillText(txt,x,y);
+  }
+  line('V O C A L   T R A C T    /    108',48,60,20,'#82e5dc');
+  line('声の曼荼羅',46,120,44,'#fff2d7','left','serif');
+  line(String(s.count).padStart(3,'0')+' 人',1232,82,48,'#ffda96','right');
+  line('第 '+s.harmonic.toFixed(1)+' 倍音',1232,121,24,'#abe5db','right');
+  const title=preview||t<4?'一人の声が、百八人になる。':t<9?'低い声の中に、もうひとつの音。':t<15?'倍音で、旋律を描く。':t<20?'三声が重なる。':t<25?'十二人、異なる息づかい。':t<31?'三十六人、響きが広がる。':t<40?'百八人の、声の曼荼羅。':'声道シミュレータ 日本語版';
+  line(opts.limit<108||opts.note?'声を重ねて、響きをつくる。':title,640,632,43,'#fff4df','center','serif');
+  line('U M E B O S H I I S A N     /     vocal-tract-synth-ja',640,684,20,'#95cbc8','center');
+  ctx.restore();
+}
+function stop(){
+  run++; if(player){player.onended=null;player.stop();player=null;}
+  by('msg').textContent='45秒 ・ スタンバイ';by('time').value=0; frame(36,true);
+}
+for(const [key,label,min,max,val,unit] of [['mix','倍音',0,160,100,'%'],['note','倍音の次数',0,16,0,''],['tract','共鳴周波数',75,125,100,'%'],['room','残響',0,30,17,'%'],['limit','人数上限',1,108,108,'人']]){
+  const el=document.createElement('label');
+  el.innerHTML=label+'<output></output><input type="range" min="'+min+'" max="'+max+'" value="'+val+'">';
+  hall.querySelector('.desk').append(el);
+  const input=el.querySelector('input');
+  function read(){const v=+input.value;opts[key]=unit==='%'?v/100:v;el.querySelector('output').textContent=key==='note'&&!v?'自動':v+unit;}
+  input.oninput=()=>{read();cache=null;stop()};controls.push(()=>{input.value=val;read()});read();
+}
+by('reset').onclick=()=>{controls.forEach(f=>f());cache=null;stop()};
+async function start(save){
+  stop();const id=run;
+  try{
+    if(!save){byLegacy();ac??=new AudioContext();await ac.resume();}
+    if(id!==run)return;
+    if(!cache){
+      const gen=MandalaScore.build(45,44100,{...opts});
+      while(id===run){
+        const next=gen.next();
+        if(next.done){
+          cache=new AudioBuffer({numberOfChannels:2,length:44100*45,sampleRate:44100});
+          next.value.forEach((channel,i)=>cache.copyToChannel(channel,i));break;
+        }
+        by('msg').textContent='合成中　'+(next.value+1)+' / '+opts.limit+' 人';
+        await new Promise(resolve=>setTimeout(resolve,0));
+      }
+    }
+    if(id!==run)return;
+    if(save){
+      const a=document.createElement('a');a.href=URL.createObjectURL(window.__kyoki.wav(cache));a.download='Mandala-108.wav';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      by('msg').textContent='WAV 保存開始';return;
+    }
+    player=ac.createBufferSource();player.buffer=cache;player.connect(ac.destination);
+    const begin=ac.currentTime;player.onended=()=>{if(id===run){run++;player=null;frame(45);by("time").value=45;by("msg").textContent="演奏終了"}};player.start();
+    function tick(){
+      if(id!==run)return;
+      const t=Math.min(45,ac.currentTime-begin);frame(t);by('time').value=t;
+      by('msg').textContent=Math.floor(t)+' / 45 秒';requestAnimationFrame(tick);
+    }
+    tick();
+  }catch(e){by('msg').textContent='エラー '+e.message;}
+}
+let internal=false;
+function byLegacy(){internal=true;try{document.getElementById('stopBtn').click()}finally{internal=false}}
+document.addEventListener('click',e=>{if(!internal&&!hall.contains(e.target)&&e.target.closest('button'))stop()},true);
+by('sing').onclick=()=>start(false);by('halt').onclick=stop;by('save').onclick=()=>start(true);
+window.mandalaFrame=frame;frame(36,true);
+})();
+</script>
+</body>
 </html>
